@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- TUI: the sidebar dots open the menu on a single click (it opened on press and the release closed it again, so you had to hold).
 - SSH remotes (scp-style and ssh://) work without configuration: the web host is assumed to be the ssh host (override with `hosts` + `sshAliases`). The sidebar shows why a project could not be found.
 - The git tag is the source of truth for the version (`v1.2.3` tag builds version `1.2.3`); no version bump commit is needed.
 - Sidebar MR section in the TUI and the desktop app: MR state icon, title, +adds/-dels, #iid, CI indicator (six states), context menu (Open on GitLab, Copy Link, Auto-Fix).

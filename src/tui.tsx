@@ -89,7 +89,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
               </box>
             </box>
             <box flexDirection="column" width={3}>
-              <text fg={COLORS.gray} onMouseDown={menu}>···</text>
+              <text fg={COLORS.gray} onMouseUp={menu}>···</text>
               <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} />
             </box>
           </box>
