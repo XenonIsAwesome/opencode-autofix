@@ -1,1 +1,1 @@
-# opencode-mr-watch
+# opencode-autofix
