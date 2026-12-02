@@ -43,9 +43,12 @@ d(`oauth against GitLab ${VERSION}`, () => {
     const b = await browser(); await b.signIn("oauthuser", "Autofix-Test-pw-123");
     const pk = pkcePair(); const state = "s" + Math.random().toString(36).slice(2);
     const resp = await b.send(authorizeUrl(URL_!, clientId, redirectUri, pk.challenge, state));
-    const loc = resp.headers.get("location") ?? "";
+    let loc = resp.headers.get("location") ?? "";
+    // Newer GitLab answers 200 with an HTML interstitial that redirects to the callback, instead of a 302.
+    const body = loc ? "" : await resp.text();
+    if (!loc) { const m = body.replace(/&amp;/g, "&").match(new RegExp(redirectUri.split("?")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\?[^\"'\\s<]+")); if (m) loc = m[0]; }
     if (loc.startsWith(redirectUri.split("?")[0])) { const u = new URL(loc); if (u.searchParams.get("state") !== state) throw new Error("state mismatch"); return { code: u.searchParams.get("code")!, verifier: pk.verifier }; }
-    return { error: `${resp.status} ${loc || (await resp.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 160)}` };
+    return { error: `${resp.status} ${loc || body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 160)}` };
   };
 
   test("PKCE code flow with a fixed registered loopback port works end to end, incl. refresh", async () => {
@@ -53,7 +56,7 @@ d(`oauth against GitLab ${VERSION}`, () => {
     const redirect = `http://127.0.0.1:${port}/callback`;
     const id = await app(redirect);
     const a = await authorize(id, redirect);
-    expect(a.code).toBeTruthy();
+    expect(a.code, `authorize did not return a code: ${(a as any).error}`).toBeTruthy();
     const t = await exchangeCode(URL_!, id, a.code!, a.verifier!, redirect);
     expect(t.access).toBeTruthy();
     const me = await fetch(`${URL_}/api/v4/user`, { headers: { authorization: `Bearer ${t.access}` } }).then((x) => x.json() as any);
