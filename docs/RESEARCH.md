@@ -48,3 +48,8 @@ All items below were observed on both versions unless noted.
 - **Plugin location:** `<project>/.opencode/plugins/*.js` is auto-loaded on both versions. The state the plugin writes (XDG state dir) is isolated per HOME in tests.
 - **Session working directory:** `GET /api/session` returns `location.directory`; `ctx.location.directory` is the project directory the plugin was instantiated for.
 - **Events** reaching `ctx.event.subscribe` include `vcs.branch.updated { branch }` (usable for cheap branch-change detection), `session.inbox.enqueued|delivered`, `session.tool.*`, `session.step.*`, `plugin.updated`, `command.updated`.
+
+## TUI observation (2.4.3, real terminal under Xvfb, screenshots in test-results/tui-2.4.3-*.png)
+- The plugin loads and `/autofix status` is accepted by the TUI and shown as a command entry ("autofix status").
+- The status text itself is NOT visible: it is delivered as a `resume:false` synthetic notice that stays in the session inbox until the next agent run.
+- Consequence: user-facing status/toasts need a TUI plugin (`api.ui.toast`, sidebar slots). That is the next UI work item.
