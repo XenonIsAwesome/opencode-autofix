@@ -39,7 +39,8 @@ d(`REAL e2e: GitLab ${VERSION} + opencode ${BIN}`, () => {
     runner = await startRunner(r, `e2e-runner-${VERSION.replace(/\W/g, "")}${TAG}`);
     wd = join(mkdtempSync(join(tmpdir(), "real-")), "work");
     const helper = `!f() { echo username=oauth2; echo password=${bot.token}; }; f`;
-    execFileSync("git", ["-c", `credential.helper=${helper}`, "clone", "-q", `${URL_}/${proj.path_with_namespace}.git`, wd]);
+    // a freshly created project can need a moment before git over HTTP serves it
+    await waitUntil("git clone", async () => { try { execFileSync("git", ["-c", `credential.helper=${helper}`, "clone", "-q", `${URL_}/${proj.path_with_namespace}.git`, wd], { stdio: "pipe" }); return true; } catch (e: any) { try { execFileSync("rm", ["-rf", wd]); } catch {} throw new Error(String(e.stderr ?? e.message).slice(0, 300)); } }, 90_000, 3000);
     git("config", "credential.helper", helper); git("config", "user.email", "bot@example.com"); git("config", "user.name", "bot");
     git("checkout", "-q", "-b", "feat"); writeFileSync(join(wd, "a.txt"), "one\n"); git("add", "."); git("commit", "-qm", "feature"); git("push", "-q", "origin", "feat");
     const mr = await bot.api("POST", `/projects/${proj.id}/merge_requests`, { source_branch: "feat", target_branch: proj.default_branch, title: "Feature" });
