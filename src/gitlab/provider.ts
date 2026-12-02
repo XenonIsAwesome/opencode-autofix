@@ -1,4 +1,4 @@
-import type { ChangeRequest, ForgeProvider, Job, Pipeline, ProviderCapabilities, RepoRef, Thread } from "../core/provider";
+import type { ChangeRequest, DiffStats, ForgeProvider, Job, Pipeline, ProviderCapabilities, RepoRef, Thread } from "../core/provider";
 import { Http } from "../http";
 
 const enc = encodeURIComponent;
@@ -76,7 +76,24 @@ export class GitLabProvider implements ForgeProvider {
   async listJobs(repo: RepoRef, pipelineId: number): Promise<Job[]> {
     const proj = await this.project(repo);
     const jobs = await this.http.paginate(`/projects/${proj.id}/pipelines/${pipelineId}/jobs`);
-    return jobs.map((j) => ({ id: j.id, name: j.name, stage: j.stage, url: j.web_url, allowFailure: !!j.allow_failure, status: j.status }));
+    return jobs.map((j) => ({ id: j.id, name: j.name, stage: j.stage, url: j.web_url, allowFailure: !!j.allow_failure, status: j.status, createdAt: j.created_at, stuck: j.stuck === true }));
+  }
+
+  async diffStats(repo: RepoRef, number: number): Promise<DiffStats | undefined> {
+    const proj = await this.project(repo);
+    let files: any[];
+    try { files = await this.http.paginate(`/projects/${proj.id}/merge_requests/${number}/diffs`, {}, 30); }
+    catch (e: any) {
+      if (e.status !== 404) throw e;
+      // GitLab < 15.7 has no /diffs: the deprecated /changes returns everything in one object.
+      files = (await this.http.request("GET", `/projects/${proj.id}/merge_requests/${number}/changes`)).data?.changes ?? [];
+    }
+    let additions = 0, deletions = 0;
+    for (const f of files) for (const l of String(f.diff ?? "").split("\n")) {
+      if (l.startsWith("+") && !l.startsWith("+++")) additions++;
+      else if (l.startsWith("-") && !l.startsWith("---")) deletions++;
+    }
+    return { additions, deletions };
   }
 
   async jobLog(repo: RepoRef, jobId: number, tailLines: number): Promise<string> {

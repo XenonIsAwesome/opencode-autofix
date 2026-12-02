@@ -4,9 +4,10 @@ import { HttpError } from "../http";
 import { AttemptCounter, fingerprint } from "./attempts";
 import { buildEvents, withMarker, type Snapshot } from "./detect";
 import { EventQueue, type AutofixEvent } from "./events";
-import type { ChangeRequest, ForgeProvider, RepoRef } from "./provider";
+import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
 import { renderBatch } from "./templates";
+import { deriveCi, type CiState, type Summary } from "./view";
 
 export type Status =
   | "off" | "no-git" | "unmapped" | "no-mr" | "mr-found" | "watching" | "working" | "needs-you"
@@ -32,6 +33,8 @@ export interface Deps {
   lock?: { acquire(key: string): boolean; release(key: string): void };
   poll?: PollConfig; maxAttempts?: number; logTailLines?: number;
   now?: () => number; autoStart?: boolean;
+  /** Called (debounced by value) when what the sidebar shows for a session changed. */
+  onChange?: (sessionId: string, summary: Summary) => void;
 }
 
 interface Sess {
@@ -41,7 +44,11 @@ interface Sess {
   lastGate?: string; ticks: number; errors: number; retryAfter?: number;
   lastPollOk?: number; pipelineStatus?: string; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
+  ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
+
+/** A UI that asked for the summary within this window keeps view-only polling alive for a session whose autofix is off. */
+const VIEW_TTL_MS = 120_000;
 
 export class Controller {
   private s = new Map<string, Sess>();
@@ -68,6 +75,7 @@ export class Controller {
     // A newer session takes over an MR that another session in this process is watching.
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
+    this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
     return s.status;
   }
@@ -76,6 +84,7 @@ export class Controller {
     this.stop(s); s.enabled = false; s.status = "off";
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, false);
     this.d.host.notify(id, "info", why ?? "Autofix off.");
+    this.emit(s); this.ensureView(s);
   }
   private stop(s: Sess) {
     if (s.timer) clearTimeout(s.timer); s.timer = undefined; s.abort.abort();
@@ -89,6 +98,7 @@ export class Controller {
   setIdle(id: string, idle: boolean) {
     const s = this.s.get(id); if (!s) return;
     s.idle = idle;
+    this.emit(s);
     if (idle) { if (s.working) { s.working = false; if (s.status === "working") s.status = "watching"; } void this.flush(s); }
   }
 
@@ -116,15 +126,19 @@ export class Controller {
 
   // ---------- polling ----------
   async pollNow(id: string) { const s = this.sess(id); await this.tick(s); }
+  private viewing(s: Sess) { return s.viewedAt !== undefined && this.d.now!() - s.viewedAt < VIEW_TTL_MS; }
+  private ensureView(s: Sess) { if (!s.enabled && this.viewing(s) && !s.timer && this.d.autoStart) this.schedule(s, 0); }
   private schedule(s: Sess, ms?: number) {
-    if (!s.enabled) return;
+    if (!s.enabled && !this.viewing(s)) return;
+    if (s.timer) clearTimeout(s.timer);
     const delay = ms ?? nextDelayMs({ pipelineActive: s.pipelineStatus === "running" || s.pipelineStatus === "pending", msSinceLastEvent: this.d.now!() - s.lastEventAt, noMr: !s.cr, consecutiveErrors: s.errors, retryAfterSeconds: s.retryAfter }, this.d.poll);
-    s.timer = setTimeout(() => { void this.tick(s).finally(() => this.schedule(s)); }, delay);
+    s.timer = setTimeout(() => { s.timer = undefined; void this.tick(s).finally(() => this.schedule(s)); }, delay);
   }
   private async tick(s: Sess) {
-    if (!s.enabled || s.polling) return;
+    if (s.polling || (!s.enabled && !this.viewing(s))) return;
     s.polling = true;
     try {
+      if (!s.enabled) { await this.viewTick(s); return; }
       s.ticks++;
       if (!s.cr || !s.res || s.status === "other-instance" || s.status === "unmapped" || s.status === "no-git" || s.status === "not-authenticated") await this.detect(s);
       if (!s.cr || !s.res || !s.mrKey) return;
@@ -135,6 +149,7 @@ export class Controller {
       const pipes = await provider.listPipelines(cr.repo, cr.number);
       const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
       s.pipelineStatus = head?.status;
+      await this.refreshView(s, cr, head);
       // Cheap gate: skip the heavy calls when nothing visible changed. Discussions are re-read every 5th tick regardless,
       // because `updated_at` after new notes is not verified on every GitLab version.
       const gate = `${cr.headSha}|${head?.id}:${head?.status}|${cr.updatedAt}|${cr.hasConflicts}|${cr.state}`;
@@ -154,13 +169,44 @@ export class Controller {
       void repo;
       if (!s.working && s.status !== "needs-you") s.status = "watching";
       await this.flush(s);
-    } catch (e) { this.fail(s, e); } finally { s.polling = false; }
+    } catch (e) { this.fail(s, e); } finally { s.polling = false; this.emit(s); }
+  }
+  /** Poll for display only: no events are queued or delivered, and nothing is written to the persisted MR state. */
+  private async viewTick(s: Sess) {
+    if (!s.cr || !s.res) await this.detect(s);
+    if (!s.cr || !s.res) return;
+    const { provider } = s.res;
+    const cr = await provider.getChangeRequest(s.cr.repo, s.cr.number);
+    s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
+    const pipes = await provider.listPipelines(cr.repo, cr.number);
+    const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
+    s.pipelineStatus = head?.status;
+    await this.refreshView(s, cr, head);
+  }
+  /** CI indicator state and diff stats. Extra API calls happen only while a pipeline is active, or when the head commit changed. */
+  private async refreshView(s: Sess, cr: ChangeRequest, head: Pipeline | undefined) {
+    const p = s.res!.provider;
+    let jobs: Job[] | undefined;
+    if (head && (head.status === "running" || head.status === "pending")) {
+      try { jobs = await p.listJobs(cr.repo, head.id); } catch (e) { this.d.host.log("debug", `job list for view failed: ${e}`); }
+    }
+    s.ci = deriveCi(head, jobs, this.d.now!());
+    if (p.diffStats && s.stats?.sha !== cr.headSha) {
+      try { const st = await p.diffStats(cr.repo, cr.number); if (st) s.stats = { sha: cr.headSha, ...st }; } catch (e) { this.d.host.log("debug", `diff stats failed: ${e}`); }
+    }
+  }
+  private emit(s: Sess) {
+    if (!this.d.onChange) return;
+    const sum = this.summarize(s); const key = JSON.stringify(sum);
+    if (key === s.lastEmit) return;
+    s.lastEmit = key; try { this.d.onChange(s.id, sum); } catch { /* a UI listener must not break polling */ }
   }
   private fail(s: Sess, e: unknown) {
     const he = e instanceof HttpError ? e : undefined;
     if (he?.status === 401 || he?.status === 403) { s.status = "auth-expired"; this.d.host.notify(s.id, "error", "GitLab authentication expired. Run /autofix login."); return; }
     s.errors++; s.retryAfter = he?.retryAfterSeconds; s.status = "offline"; s.detail = he?.message ?? String(e);
     this.d.host.log("warn", `poll failed: ${s.detail}`);
+    this.emit(s);
   }
 
   // ---------- delivery ----------
@@ -206,6 +252,22 @@ export class Controller {
   report(id: string) {
     const s = this.sess(id);
     return { status: s.status, detail: s.detail, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
+  }
+  private summarize(s: Sess): Summary {
+    const cr = s.cr;
+    return {
+      enabled: s.enabled, status: s.status, detail: s.detail,
+      mr: cr ? { number: cr.number, title: cr.title, url: cr.url, state: cr.state, additions: s.stats?.additions, deletions: s.stats?.deletions } : undefined,
+      ci: s.ci?.state ?? "unknown", ciLabel: s.ci?.label ?? "no pipeline",
+    };
+  }
+  /** What the sidebar shows. Calling it marks the session as viewed, which keeps display-only polling alive while autofix is off. */
+  view(id: string): Summary {
+    const s = this.sess(id);
+    const first = s.viewedAt === undefined || !this.viewing(s);
+    s.viewedAt = this.d.now!();
+    if (first && !s.enabled && this.d.autoStart) this.schedule(s, 0);
+    return this.summarize(s);
   }
   private tool(id: string) {
     const s = this.sess(id);

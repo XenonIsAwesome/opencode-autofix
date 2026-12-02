@@ -7,11 +7,17 @@
   "scripts": {
     "test": "bun test test/unit",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun build src/tui.ts --target=bun --outfile dist/opencode-autofix-tui.js"
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts"
   },
   "devDependencies": {
+    "@opencode/plugin": "^2.4.3",
+    "@opentui/core": "^0.9.9",
+    "@opentui/solid": "^0.9.9",
     "@types/bun": "latest",
-    "typescript": "^5.6.0"
+    "solid-js": "^1.9.17",
+    "typescript": "^5.6.0",
+    "vite": "^7.3.7",
+    "vite-plugin-solid": "^2.11.10"
   },
   "main": "dist/opencode-autofix.js",
   "bin": {

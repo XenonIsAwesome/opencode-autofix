@@ -1,14 +1,14 @@
 // Stateful fake GitLab REST for end-to-end tests that do not need a real instance.
 export interface FakeWorld {
   mr: any; pipelines: any[]; jobs: Record<number, any[]>; traces: Record<number, string>;
-  discussions: any[]; posted: { path: string; body: any }[]; calls: string[];
+  discussions: any[]; diffs: any[]; posted: { path: string; body: any }[]; calls: string[];
   /** Fault injection: every request answers this status (with Retry-After when set) until cleared. */
   fault?: { status: number; retryAfter?: number }; faultHits?: number[];
 }
 export function newWorld(): FakeWorld {
   return {
     mr: { iid: 7, title: "Fix it", web_url: "", state: "opened", source_branch: "feat", target_branch: "main", sha: "sha1", updated_at: "2026-01-01T00:00:00Z", has_conflicts: false, detailed_merge_status: "mergeable", source_project_id: 1 },
-    pipelines: [], jobs: {}, traces: {}, discussions: [], posted: [], calls: [],
+    pipelines: [], jobs: {}, traces: {}, discussions: [], diffs: [{ new_path: "a.ts", diff: "@@ -1,2 +1,3 @@\n-old\n+new\n+more\n ctx\n" }], posted: [], calls: [],
   };
 }
 export function startFakeGitLab(w: FakeWorld, port = 0) {
@@ -20,11 +20,13 @@ export function startFakeGitLab(w: FakeWorld, port = 0) {
       if (w.fault) { (w.faultHits ??= []).push(Date.now()); return new Response("{}", { status: w.fault.status, headers: w.fault.retryAfter ? { "retry-after": String(w.fault.retryAfter) } : {} }); }
       const j = (o: any) => Response.json(o);
       w.mr.web_url = `http://127.0.0.1:${server.port}/g/p/-/merge_requests/7`;
+      if (req.method === "POST" && p === "/__world") { const b: any = await req.json(); for (const k of ["mr", "pipelines", "jobs", "diffs"]) if (b[k] !== undefined) (k === "mr" ? Object.assign(w.mr, b.mr) : ((w as any)[k] = b[k])); return j({ ok: true }); }
       if (p === "/user") return j({ id: 1, username: "bot" });
       if (p === "/projects/g%2Fp") return j({ id: 1 });
       if (p === "/projects/1/merge_requests") return j([w.mr]);
       if (p === "/projects/1/merge_requests/7") return j(w.mr);
       if (p === "/projects/1/merge_requests/7/approvals") return j({ approved: false });
+      if (p === "/projects/1/merge_requests/7/diffs") return j(w.diffs);
       if (p === "/projects/1/merge_requests/7/pipelines") return j(w.pipelines);
       const pj = /^\/projects\/1\/pipelines\/(\d+)\/jobs$/.exec(p); if (pj) return j(w.jobs[+pj[1]] ?? []);
       const tr = /^\/projects\/1\/jobs\/(\d+)\/trace$/.exec(p); if (tr) return new Response(w.traces[+tr[1]] ?? "");

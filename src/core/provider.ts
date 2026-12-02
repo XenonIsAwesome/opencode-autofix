@@ -15,7 +15,8 @@ export interface ChangeRequest {
   hasConflicts: boolean; approved: boolean;
 }
 export interface Pipeline { id: number; sha: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
-export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string }
+export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
+export interface DiffStats { additions: number; deletions: number }
 export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }
 export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; diffHunk?: string; notes: ThreadNote[] }
 
@@ -26,6 +27,8 @@ export interface ForgeProvider {
   currentUser(): Promise<string>;
   findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
   getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
+  /** Added/removed line counts of the change request (cheap to skip: optional). */
+  diffStats?(repo: RepoRef, number: number): Promise<DiffStats | undefined>;
   listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;
   listJobs(repo: RepoRef, pipelineId: number): Promise<Job[]>;
   jobLog(repo: RepoRef, jobId: number, tailLines: number): Promise<string>;

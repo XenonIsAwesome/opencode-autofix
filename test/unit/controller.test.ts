@@ -150,3 +150,39 @@ describe("stale thread at flush", () => {
     expect(delivered.some((d) => d.text.includes("Review thread T9"))).toBe(false);
   });
 });
+
+describe("sidebar view (summary, view-only polling, change notifications)", () => {
+  test("view-only poll shows MR, CI and stats with autofix off, and delivers nothing", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "running", url: "p" }]; w.jobs = [{ id: 11, name: "lint", stage: "t", url: "", allowFailure: false, status: "failed" }];
+    w.provider.diffStats = async () => ({ additions: 12, deletions: 3 });
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x");
+    expect(c.view("s1").mr).toBeUndefined();
+    await (c as any).tick((c as any).s.get("s1")); // what the view timer runs
+    const v = c.view("s1");
+    expect(v.enabled).toBe(false);
+    expect(v.mr).toMatchObject({ number: 56, state: "open", additions: 12, deletions: 3 });
+    expect(v.ci).toBe("running-failing");
+    expect(delivered).toHaveLength(0);
+  });
+  test("merged state is kept after autofix switches itself off", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    w.cr.state = "merged"; w.cr.updatedAt = "u9";
+    await c.pollNow("s1");
+    const v = c.view("s1");
+    expect(v.enabled).toBe(false);
+    expect(v.mr?.state).toBe("merged");
+    expect(v.ci).toBe("passed");
+  });
+  test("onChange fires on a change and not on an identical poll", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "running", url: "p" }]; w.jobs = [];
+    const seen: string[] = [];
+    const { c } = make(w, { onChange: (_id, s) => seen.push(`${s.enabled}:${s.ci}`) });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    const n = seen.length; await c.pollNow("s1"); expect(seen.length).toBe(n);
+    w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }]; await c.pollNow("s1");
+    expect(seen[seen.length - 1]).toBe("true:passed");
+  });
+});

@@ -13,6 +13,7 @@ import { VERSION } from "../version";
 import { authStatus, loginOAuth, logout } from "../auth/service";
 import { gitContext } from "../git";
 import { parseRemote } from "../core/remote";
+import { AutofixRpc } from "../rpc";
 
 const textOf = (v: unknown): string => {
   if (typeof v === "string") return v;
@@ -20,6 +21,9 @@ const textOf = (v: unknown): string => {
   if (v && typeof v === "object") { const o = v as any; if (typeof o.text === "string") return o.text; if (o.parts) return textOf(o.parts); if (o.content) return textOf(o.content); }
   return "";
 };
+
+/** RPC payloads must be plain JSON: drop `undefined` fields. */
+const json = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 const J = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -40,6 +44,7 @@ export function createPlugin() {
         // Visible, non-agent notice: added to the transcript without waking the agent.
         try { await ctx.session.synthetic({ sessionID, text, description, resume: false, metadata: { autofix: true } }); } catch (e) { write("warn", `notice failed: ${e}`); }
       };
+      let rpcReg: { events: { emit: (n: string, d: unknown) => Promise<void> } } | undefined;
       const tokens = new TokenStore(join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-autofix"));
       const controller = new Controller({
         host: {
@@ -49,6 +54,7 @@ export function createPlugin() {
         },
         resolve: makeResolver({ getConfig: () => cfg().config, exec: defaultExec, env: process.env, store, tokens, log: write }),
         persist: makePersist(store), lock: makeLock(dir),
+        onChange: (sessionID, summary) => { void rpcReg?.events.emit("changed", json({ sessionID, summary })).catch(() => {}); },
         poll: cfg().config.polling, maxAttempts: cfg().config.autofix.maxAttempts, logTailLines: cfg().config.autofix.logTailLines,
       });
 
@@ -122,6 +128,16 @@ export function createPlugin() {
         editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" } }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId); return "resolved"; }));
         editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" } }, ["body"]), async (s, a) => { await controller.comment(s, a.body); return "posted"; }));
       });
+
+      // Sidebar channel (TUI and desktop UI plugins call these). Optional: a host without `ctx.rpc` just has no sidebar.
+      if (typeof ctx.rpc?.register === "function") {
+        try {
+          rpcReg = await ctx.rpc.register(AutofixRpc, {
+            summary: async (input: any) => { const id = String(input.sessionID); await ensure(id); return json(controller.view(id)); },
+            setEnabled: async (input: any) => { const id = String(input.sessionID); await ensure(id); if (input.enabled) await controller.enable(id); else controller.disable(id); return json(controller.view(id)); },
+          });
+        } catch (e) { write("warn", `rpc registration failed: ${e}`); }
+      }
 
       // Idle/busy and lifecycle from host events; falls back gracefully when the event API is missing.
       const ac = new AbortController();
