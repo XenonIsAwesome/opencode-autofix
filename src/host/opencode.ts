@@ -85,8 +85,11 @@ export function createPlugin() {
         execute: async (input: any) => { try { await run(String(input.sessionID), textOf(input.prompt).replace(/^\/?autofix\s*/, "")); } catch (e: any) { write("error", `command failed: ${e?.stack ?? e}`); await say(String(input.sessionID), `autofix error: ${redact(String(e?.message ?? e))}`, "autofix error"); } },
       }));
 
+      // Tool options changed shape between 2.0.0 (`{ pinned }`) and 2.4.x (`{ codemode: { pinned } }`). `ctx.credential` first appears with
+      // the newer shape, so it is the probe. Undocumented coupling, isolated here; covered by the e2e run on both versions.
+      const pinnedOptions = ctx.credential ? { codemode: { pinned: true } } : { pinned: true };
       const tool = (name: string, description: string, input: unknown, fn: (sessionID: string, a: any) => Promise<unknown>) => ({
-        name, description, input,
+        name, description, input, options: pinnedOptions,
         execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: typeof r === "string" ? r : JSON.stringify(r, null, 2) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
       });
       ctx.tool.transform((editor: any) => {
@@ -102,8 +105,11 @@ export function createPlugin() {
       if (caps.events) void (async () => {
         try {
           for await (const ev of ctx.event.subscribe({ signal: ac.signal })) {
+            write("debug", `event ${ev?.type} ${JSON.stringify(ev?.data ?? {}).slice(0, ev.type === "session.execution.failed" ? 1500 : 200)}`);
             const sid = ev?.data?.sessionID; if (!sid) continue;
-            if (ev.type === "session.idle") controller.setIdle(String(sid), true);
+            // v2 emits execution lifecycle events (same names on 2.0.0 and 2.4.3); `session.idle` and `session.status` are kept as fallbacks.
+            if (ev.type === "session.execution.started") controller.setIdle(String(sid), false);
+            else if (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted" || ev.type === "session.idle") controller.setIdle(String(sid), true);
             else if (ev.type === "session.status") controller.setIdle(String(sid), ev.data?.status?.type === "idle");
             else if (ev.type === "session.deleted" || ev.type === "session.archived") { try { controller.disable(String(sid), "session ended"); } catch {} controller.detach(String(sid)); known.delete(String(sid)); }
           }
