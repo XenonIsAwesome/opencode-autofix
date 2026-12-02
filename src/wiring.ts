@@ -50,7 +50,7 @@ export function makeResolver(d: WiringDeps) {
       return { ok: true, provider, repo, branch: git.branch, branchKey: `${git.root}|${git.branch}`, mrKey: (n) => `${host}/${mapped.projectPath}!${n}` };
     } catch (e: any) {
       const status = e?.status === 401 || e?.status === 403 ? "auth-expired" : "offline";
-      return { ok: false, status, detail: String(e?.message ?? e) };
+      return { ok: false, status, detail: String(e?.message ?? e), error: e };
     }
   };
 }

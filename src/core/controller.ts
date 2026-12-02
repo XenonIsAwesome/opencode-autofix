@@ -19,7 +19,7 @@ export interface Host {
 }
 export type Resolved =
   | { ok: true; provider: ForgeProvider; repo: RepoRef; branch: string; branchKey: string; mrKey: (n: number) => string }
-  | { ok: false; status: Status; detail: string };
+  | { ok: false; status: Status; detail: string; error?: unknown };
 export interface Deps {
   host: Host;
   resolve(dir: string): Promise<Resolved>;
@@ -95,7 +95,12 @@ export class Controller {
   // ---------- detection ----------
   private async detect(s: Sess) {
     const res = await this.d.resolve(s.dir);
-    if (!res.ok) { s.status = res.status; s.detail = res.detail; s.res = undefined; s.cr = undefined; return; }
+    if (!res.ok) {
+      s.res = undefined; s.cr = undefined;
+      // A transport/HTTP failure during resolution must feed the backoff (error count, Retry-After), not just set a status.
+      if (res.error !== undefined && res.status !== "auth-expired") { this.fail(s, res.error); return; }
+      s.status = res.status; s.detail = res.detail; return;
+    }
     s.res = res; s.branchKey = res.branchKey;
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
@@ -194,7 +199,7 @@ export class Controller {
   // ---------- status and tools ----------
   report(id: string) {
     const s = this.sess(id);
-    return { status: s.status, detail: s.detail, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled };
+    return { status: s.status, detail: s.detail, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
   }
   private tool(id: string) {
     const s = this.sess(id);

@@ -2,6 +2,8 @@
 export interface FakeWorld {
   mr: any; pipelines: any[]; jobs: Record<number, any[]>; traces: Record<number, string>;
   discussions: any[]; posted: { path: string; body: any }[]; calls: string[];
+  /** Fault injection: every request answers this status (with Retry-After when set) until cleared. */
+  fault?: { status: number; retryAfter?: number }; faultHits?: number[];
 }
 export function newWorld(): FakeWorld {
   return {
@@ -15,6 +17,7 @@ export function startFakeGitLab(w: FakeWorld, port = 0) {
     async fetch(req) {
       const u = new URL(req.url); const p = u.pathname.replace("/api/v4", "");
       w.calls.push(`${req.method} ${p}`);
+      if (w.fault) { (w.faultHits ??= []).push(Date.now()); return new Response("{}", { status: w.fault.status, headers: w.fault.retryAfter ? { "retry-after": String(w.fault.retryAfter) } : {} }); }
       const j = (o: any) => Response.json(o);
       w.mr.web_url = `http://127.0.0.1:${server.port}/g/p/-/merge_requests/7`;
       if (p === "/user") return j({ id: 1, username: "bot" });

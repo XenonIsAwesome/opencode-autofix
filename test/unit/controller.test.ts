@@ -122,3 +122,16 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
     expect(c.report("s1").status).toBe("other-instance"); expect(delivered).toHaveLength(0);
   });
 });
+
+describe("backoff when resolution itself fails", () => {
+  test("a 429 with Retry-After during resolve counts as an error and carries Retry-After", async () => {
+    const { HttpError } = await import("../../src/http");
+    const err = new HttpError(429, "GET /projects/x -> 429", 30);
+    const { c } = make(world(), { resolve: async (): Promise<Resolved> => ({ ok: false, status: "offline", detail: "429", error: err }) });
+    c.attach("s1", "/d"); await c.enable("s1");
+    const r = c.report("s1");
+    expect(r.status).toBe("offline");
+    expect(r.errors).toBeGreaterThan(0);
+    expect(r.retryAfter).toBe(30);
+  });
+});
