@@ -7,10 +7,14 @@ on:
   push:
     branches: [main]
     paths: ["src/gitlab/**", "src/http.ts", "test/gitlab/**", "test/harness/gitlab-real.ts", "scripts/gitlab-int.sh", ".github/workflows/gitlab-matrix.yml"]
-  pull_request:
+  pull_request: # same paths as the push trigger (kept in sync by a unit test; GitHub's YAML anchors are avoided on purpose)
     paths: ["src/gitlab/**", "src/http.ts", "test/gitlab/**", "test/harness/gitlab-real.ts", "scripts/gitlab-int.sh", ".github/workflows/gitlab-matrix.yml"]
 permissions:
   contents: read
+# A newer push to the same PR cancels the superseded matrix; main, scheduled and manual runs are never cancelled.
+concurrency:
+  group: gitlab-matrix-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   gitlab:
     runs-on: ubuntu-latest

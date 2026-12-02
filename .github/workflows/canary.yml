@@ -19,6 +19,8 @@ jobs:
           node-version: "22"
       - run: bun install --frozen-lockfile
       - id: run
+        # Explicit bash keeps `-e -o pipefail`: without it a failing canary.sh would be hidden by `tee` and the issue would never open.
+        shell: bash
         run: scripts/canary.sh 2>&1 | tee canary.log
         continue-on-error: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

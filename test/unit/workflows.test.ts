@@ -66,4 +66,17 @@ describe("workflows", () => {
     expect(t).toContain('$0 == "## " v');
     expect(t).not.toContain('$0 ~ "^## "v');
   });
+  test("release: only commits on main, verified and re-runnable publish", () => {
+    const t = readFileSync(`${dir}/release.yml`, "utf8");
+    expect(t).toContain("fetch-depth: 0");
+    expect(t).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
+    expect(t).toContain("sha256sum -c SHA256SUMS");
+    expect(t).toContain("gh release upload");
+    expect(t).toContain("--clobber");
+  });
+  test("gitlab-matrix cancels superseded PR runs only; canary keeps pipefail explicit", () => {
+    const g = load("gitlab-matrix.yml");
+    expect(g.concurrency["cancel-in-progress"]).toContain("pull_request");
+    expect(readFileSync(`${dir}/canary.yml`, "utf8")).toMatch(/shell: bash\n\s+run: scripts\/canary\.sh/);
+  });
 });

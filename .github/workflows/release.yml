@@ -14,6 +14,16 @@ jobs:
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history, so the tag commit can be checked against main
+      - name: Require the tagged commit to be on main
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main. Releases are only cut from commits on main."
+            exit 1
+          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -81,7 +91,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
+          # The downloaded artifact must be complete, intact and built for this tag.
+          (cd release && sha256sum -c SHA256SUMS)
+          for ext in tgz bundle.js zip; do
+            files=$(ls release/*."$ext" 2>/dev/null || true)
+            [ "$(echo "$files" | wc -l)" = 1 ] && [ -n "$files" ] || { echo "::error::expected exactly one *.$ext in release/, found: $files"; exit 1; }
+            case "$files" in *"-$VERSION"[.-]*) ;; *) echo "::error::$files does not carry version $VERSION"; exit 1;; esac
+          done
           flags=""
           [ "$PRERELEASE" = true ] && flags="--prerelease"
           if [ -f CHANGELOG.md ]; then
@@ -89,4 +107,10 @@ jobs:
             awk -v v="${TAG#v}" '$0 == "## " v {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
           fi
           if [ -s notes.md ]; then notes="--notes-file notes.md"; else notes="--generate-notes"; fi
-          gh release create "$TAG" release/*.tgz release/*.bundle.js release/*.zip release/SHA256SUMS --title "$TAG" $flags $notes
+          assets="release/*.tgz release/*.bundle.js release/*.zip release/SHA256SUMS"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run after a partial failure: complete the existing release instead of failing on "already exists".
+            gh release upload "$TAG" $assets --clobber
+          else
+            gh release create "$TAG" $assets --title "$TAG" $flags $notes
+          fi
