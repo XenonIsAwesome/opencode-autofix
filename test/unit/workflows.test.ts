@@ -12,11 +12,14 @@ describe("workflows", () => {
   test("the expected workflows exist", () => {
     expect(files.sort()).toEqual(["canary.yml", "ci.yml", "e2e.yml", "gitlab-matrix.yml", "release.yml"]);
   });
-  test("release: contents:write only, tag trigger, manual dry run that creates no release", () => {
+  test("release: read-only by default, write only on publish, semver-shaped tag trigger, manual run is a dry run", () => {
     const r = load("release.yml");
-    expect(r.permissions).toEqual({ contents: "write" });
-    expect(r.on.push.tags).toEqual(["v*"]);
-    expect(r.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
+    expect(r.permissions).toEqual({ contents: "read" });
+    expect(r.jobs.publish.permissions).toEqual({ contents: "write" });
+    expect(r.jobs.build.permissions).toBeUndefined();
+    expect(r.jobs.verify.permissions).toBeUndefined();
+    expect(r.on.push.tags).toEqual(["v[0-9]*.[0-9]*.[0-9]*"]);
+    expect("workflow_dispatch" in r.on).toBe(true);
     // the publish job only runs for tag pushes, so a manual (dry run) never creates a release
     expect(r.jobs.publish.if).toBe("github.event_name == 'push'");
     expect(r.jobs.publish.needs).toEqual(["build", "verify"]);
@@ -38,5 +41,29 @@ describe("workflows", () => {
     const v = JSON.parse(readFileSync("test/versions.json", "utf8"));
     expect(load("gitlab-matrix.yml").jobs.gitlab.strategy.matrix.gitlab).toEqual(v.gitlab.map((s: string) => s.replace(/-ce\.0$/, "")));
     expect(load("e2e.yml").jobs.e2e.strategy.matrix.opencode).toEqual(v.opencode.versions);
+  });
+  test("installs are reproducible: frozen lockfile alone, opencode pinned by committed lockfiles", () => {
+    for (const f of files) {
+      const t = readFileSync(`${dir}/${f}`, "utf8");
+      expect(t).not.toContain("|| bun install");
+      expect(t).not.toMatch(/npm install "@opencode\/cli/);
+    }
+    expect(readFileSync("scripts/ci.sh", "utf8")).not.toContain("|| bun install");
+    for (const v of ["2.0.0", "2.4.3"]) {
+      const lock = JSON.parse(readFileSync(`ci/opencode/${v}/package-lock.json`, "utf8"));
+      expect(lock.packages["node_modules/@opencode/cli"].version).toBe(v);
+      expect(lock.packages["node_modules/@opencode/cli"].integrity).toMatch(/^sha512-/);
+    }
+  });
+  test("ci and gitlab-matrix do not run twice per PR push or on every WIP branch push", () => {
+    expect(load("ci.yml").on.push.branches).toEqual(["main"]);
+    const g = load("gitlab-matrix.yml");
+    expect(g.on.push.branches).toEqual(["main"]);
+    expect(g.on.pull_request.paths).toEqual(g.on.push.paths);
+  });
+  test("release notes heading is matched as a plain string", () => {
+    const t = readFileSync(`${dir}/release.yml`, "utf8");
+    expect(t).toContain('$0 == "## " v');
+    expect(t).not.toContain('$0 ~ "^## "v');
   });
 });

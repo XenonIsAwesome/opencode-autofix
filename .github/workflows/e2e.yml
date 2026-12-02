@@ -21,12 +21,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      - run: bun install --frozen-lockfile || bun install
+      - run: bun install --frozen-lockfile
       - run: bun run build
       - name: Install opencode ${{ matrix.opencode }}
         run: |
-          mkdir -p "$RUNNER_TEMP/oc" && cd "$RUNNER_TEMP/oc" && npm init -y >/dev/null
-          npm install "@opencode/cli@${{ matrix.opencode }}"
+          # Pinned by a committed lockfile (ci/opencode/<version>), so the exact tarballs and integrity hashes are fixed.
+          mkdir -p "$RUNNER_TEMP/oc" && cp "ci/opencode/${{ matrix.opencode }}"/package*.json "$RUNNER_TEMP/oc/"
+          cd "$RUNNER_TEMP/oc" && npm ci
           echo "OPENCODE_BIN=$RUNNER_TEMP/oc/node_modules/.bin/opencode" >> "$GITHUB_ENV"
       - run: bun test test/e2e/autofix
       - run: scripts/release-build.sh
