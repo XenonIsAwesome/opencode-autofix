@@ -1,0 +1,124 @@
+import { describe, expect, test } from "bun:test";
+import { Controller, type Deps, type Resolved } from "../../src/core/controller";
+import { MARKER } from "../../src/core/detect";
+import type { ForgeProvider } from "../../src/core/provider";
+
+const repo = { host: "h", path: "g/p" };
+function world() {
+  const w: any = {
+    cr: { repo, number: 56, title: "t", url: "http://mr/56", state: "open", sourceBranch: "fix", targetBranch: "main", headSha: "h1", updatedAt: "u1", hasConflicts: false, approved: false },
+    pipes: [{ id: 1, sha: "h1", status: "failed", url: "p1" }],
+    jobs: [{ id: 11, name: "test", stage: "test", url: "j", allowFailure: false, status: "failed" }],
+    log: "boom", threads: [] as any[], posted: [] as string[], replies: [] as any[], resolved: [] as string[],
+  };
+  const provider: ForgeProvider = {
+    capabilities: { detailedMergeStatus: true, headPipeline: true, etag: false, resolveThread: true },
+    findRepo: async () => repo, currentUser: async () => "bot",
+    findChangeRequest: async () => (w.noMr ? undefined : { ...w.cr }), getChangeRequest: async () => ({ ...w.cr }),
+    listPipelines: async () => w.pipes, listJobs: async () => w.jobs, jobLog: async () => w.log, listThreads: async () => w.threads,
+    postComment: async (_r, _n, b) => { w.posted.push(b); }, reply: async (_r, _n, t, b) => { w.replies.push([t, b]); }, resolveThread: async (_r, _n, t) => { w.resolved.push(t); },
+  };
+  w.provider = provider;
+  return w;
+}
+function make(w: any, over: Partial<Deps> = {}) {
+  const delivered: { id: string; text: string }[] = []; const notes: string[] = [];
+  const store: any = { toggles: {} as any, mr: {} as any };
+  const deps: Deps = {
+    host: { deliver: async (id, _m, text) => { delivered.push({ id, text }); }, notify: (_i, l, m) => { notes.push(`${l}:${m}`); }, log() {} },
+    resolve: async (): Promise<Resolved> => ({ ok: true, provider: w.provider, repo, branch: "fix", branchKey: "fix", mrKey: (n) => `h/g/p!${n}` }),
+    persist: {
+      getToggle: (s, b) => !!store.toggles[`${s}|${b}`], setToggle: (s, b, on) => { store.toggles[`${s}|${b}`] = on; },
+      getMr: (k) => store.mr[k] ?? { handled: [], failures: { count: 0 }, hadFailure: false }, setMr: (k, v) => { store.mr[k] = v; },
+    },
+    autoStart: false, ...over,
+  };
+  const c = new Controller(deps);
+  return { c, delivered, notes, store };
+}
+
+describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
+  test("enable delivers the failed pipeline once, then holds until the fix lands", async () => {
+    const w = world(); const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text).toContain("Pipeline #1 failed");
+    expect(c.report("s1").status).toBe("working");
+    await c.pollNow("s1"); expect(delivered).toHaveLength(1); // no replay, and still busy
+    // Agent pushes a fix: new head, passing pipeline.
+    w.cr.headSha = "h2"; w.cr.updatedAt = "u2"; w.pipes = [{ id: 2, sha: "h2", status: "success", url: "p2" }, ...w.pipes];
+    c.setIdle("s1", true);
+    await c.pollNow("s1");
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1].text).toContain("Pipeline #2 passed");
+    expect(c.report("s1").attempts).toBe(0);
+  });
+  test("events during a busy turn are coalesced into one message", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); c.setIdle("s1", false);
+    w.cr.hasConflicts = true; w.cr.updatedAt = "u2";
+    w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+    await c.pollNow("s1"); expect(delivered).toHaveLength(0);
+    c.setIdle("s1", true); await new Promise((r) => setTimeout(r, 5));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text.indexOf("Merge conflict")).toBeLessThan(delivered[0].text.indexOf("Review thread"));
+  });
+  test("own marked reply creates no new event; tools add the marker and resolve", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    w.threads = [{ id: "T", resolvable: true, resolved: false, notes: [{ id: 1, author: "bob", body: "fix", updatedAt: "t", isSelf: false }] }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    await c.reply("s1", "T", "done"); await c.resolveThread("s1", "T"); await c.comment("s1", "summary");
+    expect(w.replies[0][1]).toContain(MARKER); expect(w.posted[0]).toContain(MARKER); expect(w.resolved).toEqual(["T"]);
+    w.threads[0].notes.push({ id: 2, author: "bot", body: `done\n\n${MARKER}`, updatedAt: "t2", isSelf: true });
+    c.setIdle("s1", true); await c.pollNow("s1"); expect(delivered).toHaveLength(1);
+  });
+  test("same failure for 3 rounds ends in needs-you; resume resets", async () => {
+    const w = world(); const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) {
+      w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }];
+      c.setIdle("s1", true); await c.pollNow("s1");
+    }
+    expect(delivered).toHaveLength(3);
+    expect(c.report("s1").status).toBe("needs-you");
+    expect(notes.some((n) => n.includes("needs you"))).toBe(true);
+    expect(w.posted.some((p: string) => p.includes("needs a human") && p.includes(MARKER))).toBe(true);
+    c.resume("s1"); expect(c.report("s1").status).toBe("watching");
+  });
+  test("merged MR switches autofix off with a notice and nothing goes to the agent", async () => {
+    const w = world(); w.pipes = []; const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.cr.state = "merged"; w.cr.updatedAt = "u9"; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("off"); expect(delivered).toHaveLength(0);
+    expect(notes.some((n) => n.includes("merged"))).toBe(true);
+  });
+  test("no MR yet, then MR appears; tools refuse while off", async () => {
+    const w = world(); w.noMr = true; w.pipes = [];
+    const { c } = make(w);
+    c.attach("s1", "/x"); await expect(c.comment("s1", "x")).rejects.toThrow("off");
+    await c.enable("s1"); expect(c.report("s1").status).toBe("no-mr");
+    w.noMr = false; await c.pollNow("s1"); expect(c.report("s1").mr?.number).toBe(56);
+  });
+  test("a newer session takes over the same MR", async () => {
+    const w = world(); const { c, notes } = make(w);
+    c.attach("a", "/x"); c.attach("b", "/x"); await c.enable("a"); await c.enable("b");
+    expect(c.report("a").status).toBe("off"); expect(notes.some((n) => n.includes("taken over"))).toBe(true);
+  });
+  test("401 means auth expired; failures give offline with backoff state", async () => {
+    const { HttpError } = await import("../../src/http");
+    const w = world(); const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.provider.getChangeRequest = async () => { throw new HttpError(401, "no"); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("auth-expired");
+    w.provider.getChangeRequest = async () => { throw new HttpError(429, "slow", 30); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("offline");
+  });
+  test("other process holding the lock shows other-instance and delivers nothing", async () => {
+    const w = world(); const { c, delivered } = make(w, { lock: { acquire: () => false, release() {} } });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("other-instance"); expect(delivered).toHaveLength(0);
+  });
+});
