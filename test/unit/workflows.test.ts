@@ -66,10 +66,11 @@ describe("workflows", () => {
     expect(t).toContain('$0 == "## " v');
     expect(t).not.toContain('$0 ~ "^## "v');
   });
-  test("release: only commits on main, verified and re-runnable publish", () => {
+  test("release: verified and re-runnable publish (main-only guard is disabled)", () => {
     const t = readFileSync(`${dir}/release.yml`, "utf8");
-    expect(t).toContain("fetch-depth: 0");
-    expect(t).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
+    // The "tag must be on main" step is disabled on purpose (owner request) and kept as a comment, to be restored on request.
+    expect(t).toMatch(/# DISABLED for now[^\n]*\n\s*# - name: Require the tagged commit to be on main/);
+    expect(t).not.toMatch(/^\s*- name: Require the tagged commit to be on main/m);
     expect(t).toContain("sha256sum -c SHA256SUMS");
     expect(t).toContain('"opencode-autofix-$VERSION.tgz"');
     expect(t).toContain("gh release upload");
