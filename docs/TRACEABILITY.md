@@ -19,5 +19,5 @@ Sections that are process or documentation requirements are covered by a script 
 | 12 | Packaging and distribution | scripts/release-build.sh, test/e2e/install.e2e.test.ts, test/unit/workflows.test.ts, .github/workflows/release.yml (workflows not yet run on GitHub) |
 | 13 | Test plan | scripts/check-traceability.ts, test/versions.json |
 | 14 | Build process | docs/DECISIONS.md, git history |
-| 15 | Spec verification | NOT DONE |
+| 15 | Spec verification | Delivered: subagent report relayed to the user; gaps listed there are open (see the final message) |
 | 16 | Research list and definition of done | docs/RESEARCH.md, docs/COMPATIBILITY.md, docs/TEST-REPORT.md |
