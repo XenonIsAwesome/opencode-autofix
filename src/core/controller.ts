@@ -166,7 +166,13 @@ export class Controller {
   // ---------- delivery ----------
   private async flush(s: Sess) {
     if (!s.enabled || !s.cr || !s.mrKey || s.status === "needs-you") return;
-    const cur = { headSha: s.cr.headSha, resolvedThreads: new Set<string>(), latestPipelinePassedForHead: s.pipelineStatus === "success" };
+    // A thread a human resolved while the event waited must not be delivered: re-check right before sending.
+    const resolvedThreads = new Set<string>();
+    if (s.idle && !s.working && s.queue.hasThreadEvents()) {
+      try { for (const t of await s.res!.provider.listThreads(s.cr.repo, s.cr.number)) if (t.resolved) resolvedThreads.add(t.id); }
+      catch (e) { this.d.host.log("warn", `thread re-check failed: ${e}`); }
+    }
+    const cur = { headSha: s.cr.headSha, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
     const batch = s.queue.take(s.idle && !s.working, cur);
     if (!batch) return;
     // Merged or closed: switch off and tell the user; nothing goes to the agent.

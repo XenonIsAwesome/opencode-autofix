@@ -135,3 +135,18 @@ describe("backoff when resolution itself fails", () => {
     expect(r.retryAfter).toBe(30);
   });
 });
+
+describe("stale thread at flush", () => {
+  test("a thread resolved by a human while the event waited is not delivered", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }]; w.jobs = [];
+    const th = { id: "T9", resolved: false, resolvable: true, file: "a.ts", line: 3, notes: [{ id: 1, author: "rev", body: "rename this", updatedAt: "t1", isSelf: false }] };
+    w.threads = [th];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    c.setIdle("s1", false);          // busy: the thread event is queued
+    await c.pollNow("s1");
+    th.resolved = true;              // a human resolves it meanwhile
+    c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.some((d) => d.text.includes("Review thread T9"))).toBe(false);
+  });
+});

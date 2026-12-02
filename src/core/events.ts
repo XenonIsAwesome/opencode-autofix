@@ -50,5 +50,6 @@ export class EventQueue {
     for (const e of batch) this.handled.add(e.id);
     return batch;
   }
+  hasThreadEvents(): boolean { return this.pending.some((e) => e.kind === "thread"); }
   handledIds(): string[] { return [...this.handled]; }
 }
