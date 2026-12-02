@@ -1,0 +1,33 @@
+// Neutral forge interface (spec section 4). No GitLab terms here: change request, number, thread.
+export interface ProviderCapabilities {
+  detailedMergeStatus: boolean;
+  headPipeline: boolean;
+  etag: boolean;
+  resolveThread: boolean;
+}
+export interface RepoRef { host: string; path: string } // path = "group/sub/project"
+export interface ChangeRequest {
+  number: number; title: string; url: string;
+  state: "open" | "merged" | "closed";
+  sourceBranch: string; targetBranch: string;
+  headSha: string; updatedAt: string;
+  hasConflicts: boolean; approved: boolean;
+}
+export interface Pipeline { id: number; sha: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
+export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string }
+export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }
+export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; diffHunk?: string; notes: ThreadNote[] }
+
+export interface ForgeProvider {
+  readonly capabilities: ProviderCapabilities;
+  findRepo(remoteUrl: string): Promise<RepoRef | undefined>;
+  findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
+  getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
+  listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;
+  listJobs(repo: RepoRef, pipelineId: number): Promise<Job[]>;
+  jobLog(repo: RepoRef, jobId: number, tailLines: number): Promise<string>;
+  listThreads(repo: RepoRef, number: number): Promise<Thread[]>;
+  postComment(repo: RepoRef, number: number, body: string): Promise<void>;
+  reply(repo: RepoRef, number: number, threadId: string, body: string): Promise<void>;
+  resolveThread(repo: RepoRef, number: number, threadId: string): Promise<void>;
+}
