@@ -53,6 +53,7 @@ export class Controller {
     if (!s) throw new Error(`unknown session ${id}`);
     return s;
   }
+  dirOf(id: string): string { return this.sess(id).dir; }
   attach(id: string, dir: string) {
     if (this.s.has(id)) return;
     this.s.set(id, { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false });

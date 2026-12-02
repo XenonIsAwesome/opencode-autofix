@@ -5,6 +5,7 @@ import type { Resolved } from "./core/controller";
 import { mapRemote, parseRemote } from "./core/remote";
 import { gitContext, type Exec } from "./git";
 import { resolveCredential, TokenStore } from "./auth/credentials";
+import { refreshStored } from "./auth/service";
 import { GitLabProvider } from "./gitlab/provider";
 import { Http } from "./http";
 import { JsonStore, Lock, safeKey, emptyMrState, type MrState } from "./state";
@@ -33,7 +34,10 @@ export function makeResolver(d: WiringDeps) {
       const http = new Http({
         baseUrl: mapped.baseUrl, getToken: async () => token,
         // On 401 re-ask the credential source once (glab refreshes its own OAuth tokens).
-        refresh: async () => { const c = await resolveCredential(host, settings, { env: d.env, exec: d.exec, store: d.tokens }); if (c) token = c.token; return token; },
+        refresh: async () => {
+          if (cred.method === "oauth") { try { const t = await refreshStored(host, { env: d.env, exec: d.exec, store: d.tokens, getConfig: d.getConfig }); if (t) { token = t; return t; } } catch { /* fall through: re-ask the sources */ } }
+          const c = await resolveCredential(host, settings, { env: d.env, exec: d.exec, store: d.tokens }); if (c) token = c.token; return token;
+        },
         caFile: settings?.caFile ?? d.env.NODE_EXTRA_CA_CERTS, insecureSkipTlsVerify: settings?.insecureSkipTlsVerify,
         log: (l, m) => d.log(l, m),
       });

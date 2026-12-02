@@ -10,6 +10,9 @@ import { TokenStore } from "../auth/credentials";
 import { makeLock, makePersist, makeResolver } from "../wiring";
 import { redact } from "../core/redact";
 import { VERSION } from "../version";
+import { authStatus, loginOAuth, logout } from "../auth/service";
+import { gitContext } from "../git";
+import { parseRemote } from "../core/remote";
 
 const textOf = (v: unknown): string => {
   if (typeof v === "string") return v;
@@ -37,13 +40,14 @@ export function createPlugin() {
         // Visible, non-agent notice: added to the transcript without waking the agent.
         try { await ctx.session.synthetic({ sessionID, text, description, resume: false, metadata: { autofix: true } }); } catch (e) { write("warn", `notice failed: ${e}`); }
       };
+      const tokens = new TokenStore(join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-autofix"));
       const controller = new Controller({
         host: {
           deliver: async (sessionID, messageID, text, description) => { await ctx.session.synthetic({ sessionID, id: undefined, text, description, delivery: "queue", metadata: { autofix: true, messageID } }); },
           notify: (sessionID, level, message) => { write("info", `[${level}] ${message}`); void say(sessionID, `[autofix] ${message}`, `autofix: ${message.slice(0, 40)}`); },
           log: write,
         },
-        resolve: makeResolver({ getConfig: () => cfg().config, exec: defaultExec, env: process.env, store, tokens: new TokenStore(join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-autofix")), log: write }),
+        resolve: makeResolver({ getConfig: () => cfg().config, exec: defaultExec, env: process.env, store, tokens, log: write }),
         persist: makePersist(store), lock: makeLock(dir),
         poll: cfg().config.polling, maxAttempts: cfg().config.autofix.maxAttempts, logTailLines: cfg().config.autofix.logTailLines,
       });
@@ -74,7 +78,26 @@ export function createPlugin() {
           case "poll": await controller.pollNow(sessionID); break;
           case "resume": controller.resume(sessionID); break;
           case "mr": { const n = Number(rest[0]); if (Number.isInteger(n) && n > 0) await controller.pin(sessionID, n); else await say(sessionID, "usage: /autofix mr <iid>", "autofix usage"); break; }
-          case "login": case "logout": case "auth": await say(sessionID, "Authentication: set OPENCODE_AUTOFIX_GITLAB_TOKEN (or GITLAB_TOKEN), or run `glab auth login`. The interactive wizard is not implemented yet.", "autofix auth"); return;
+          case "login": case "logout": case "auth": {
+            const sub = cmd === "auth" ? "status" : cmd;
+            let host = rest.find((a) => !a.startsWith("--") && a !== "status");
+            const git = await gitContext(controller.dirOf(sessionID), defaultExec);
+            if (!host && git?.remoteUrl) host = parseRemote(git.remoteUrl)?.host;
+            if (!host) { await say(sessionID, "No GitLab host found. Pass one: /autofix " + sub + " <host>", "autofix auth"); return; }
+            const deps = { env: process.env, exec: defaultExec, store: tokens, getConfig: () => cfg().config };
+            if (sub === "logout") { logout(host, deps); await say(sessionID, `Removed stored credentials for ${host}.`, "autofix auth"); return; }
+            if (sub === "status") { await say(sessionID, await authStatus(host, deps), "autofix auth"); return; }
+            // login: tokens are never typed into the chat. OAuth runs here when a client ID is configured; otherwise print the terminal command.
+            const clientId = cfg().config.hosts[host.toLowerCase()]?.oauthClientId;
+            if (clientId) {
+              void loginOAuth(host, deps, (m) => void say(sessionID, `[autofix] ${m}`, "autofix login"), { device: rest.includes("--device") })
+                .then((v) => say(sessionID, v.user ? `Logged in to ${host} as ${v.user}.` : `Login failed: ${v.problems.join("; ")}`, "autofix login"))
+                .catch((e) => say(sessionID, `Login failed: ${redact(String(e?.message ?? e))}`, "autofix login"));
+              return;
+            }
+            await say(sessionID, [`To authenticate with ${host} (a token is never typed into the chat):`, `1. Easiest: run \`opencode-autofix login ${host}\` in a terminal (or \`bun <path>/opencode-autofix.js login ${host}\`) and paste a personal access token with scope api.`, "2. Or set OPENCODE_AUTOFIX_GITLAB_TOKEN (or GITLAB_TOKEN) before starting opencode.", "3. Or run `glab auth login --hostname " + host + "`.", `OAuth: register a public application on ${host} (scope api) and set hosts.${host}.oauthClientId, then run /autofix login again. See docs/AUTH.md.`].join("\n"), "autofix login");
+            return;
+          }
           default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]", "autofix usage"); return;
         }
         await say(sessionID, fmt(sessionID), "autofix status");
