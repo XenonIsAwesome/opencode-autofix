@@ -1,1 +1,31 @@
 # opencode-autofix
+
+An [opencode](https://opencode.ai) plugin that watches the GitLab merge request of the branch you are on and hands the agent what needs fixing: failed CI jobs (with log tails), unresolved review threads, merge conflicts and MR state changes. The agent fixes, pushes, and replies through plugin-only tools. After three rounds on the same problem it stops and says it needs you.
+
+- GitLab first (self-hosted 16.0+ included). Polling only: no webhooks, no inbound ports.
+- Works in the opencode terminal UI and the desktop app, on opencode v2.0.0 and newer.
+- Nothing is downloaded at run time. The offline bundle is one file with no dependencies.
+
+## Quick start
+
+1. **Install** (pick one):
+   - Online: add the package to your opencode plugins, or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
+   - Offline: see `INSTALL-OFFLINE.md` inside `opencode-autofix-<version>-offline.zip`.
+2. **Log in** (once per GitLab host): `opencode-autofix login gitlab.example.com` and paste a personal access token with scope `api`, or use `glab auth login`, or OAuth. Details: [docs/AUTH.md](docs/AUTH.md).
+3. **Toggle**: in an opencode session on a branch that has an open merge request, run `/autofix on`. `/autofix status` shows what it sees, `/autofix off` stops it.
+
+Optional terminal-UI companion (shows notices as toasts): add the `tui` folder from the offline zip to `cli.json` `plugins`. See INSTALL-OFFLINE.md.
+
+## Commands
+
+`/autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]`
+
+## What the agent can do
+
+Only through the plugin's own tools: `autofix_mr_status`, `autofix_job_log`, `autofix_reply`, `autofix_resolve_thread`, `autofix_comment`. Every comment it writes carries a hidden marker so the plugin never reacts to its own words.
+
+## More
+
+[Configuration](docs/CONFIG.md) · [Authentication](docs/AUTH.md) · [Compatibility](docs/COMPATIBILITY.md) · [Decisions](docs/DECISIONS.md) · [Research notes](docs/RESEARCH.md) · [Spec](docs/SPEC.md)
+
+MIT licensed.

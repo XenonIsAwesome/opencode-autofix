@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 export interface Real { url: string; container: string; admin: string; as: (token: string) => Api; root: Api }
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 
-const rb = (container: string, code: string) => execFileSync("docker", ["exec", container, "gitlab-rails", "runner", code], { encoding: "utf8", timeout: 300_000 });
+export const rb = (container: string, code: string) => execFileSync("docker", ["exec", container, "gitlab-rails", "runner", code], { encoding: "utf8", timeout: 300_000 });
 
 export function makeApi(url: string, token: string): Api {
   return async (method, path, body) => {
