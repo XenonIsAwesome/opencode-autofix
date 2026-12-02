@@ -1,11 +1,11 @@
 # Decisions
 
-## D1. opencode "v2.0.0" does not exist in the npm registry (2026-12-02)
-The spec's compatibility floor is opencode v2.0.0. On 2026-12-02 `opencode-ai` on npm has stable `1.19.6` (dist-tag `latest`) and
-only snapshot dist-tags for a v2 line (`tui-v2` = `0.0.0-tui-v2-202606261840`, `next`, `beta`, `dev`). No `2.x` version is published.
-Decision: treat the oldest tested stable as the floor and test the `tui-v2` / `dev` builds as the "newer API" canary. The peer range stays
-open-ended (`>=1.0.0` until a 2.x release exists; see D2). Recorded again in COMPATIBILITY.md as "not run: version does not exist".
+## D1. opencode v2 lives under a different npm name (2026-12-02)
+The spec's floor, opencode v2.0.0, exists as `@opencode/cli` (bin `opencode`, plus `opencode2`). Versions 2.0.0 to 2.4.3 are published (53 stable
+versions); latest is 2.4.3. The old `opencode-ai` package is the 1.x line (latest 1.19.6) and the v2 snapshots there are not the release line.
+Correction: an earlier draft of this file said v2.0.0 did not exist. That was wrong, caused by looking only at `opencode-ai`.
+Decision: the matrix uses `@opencode/cli` 2.0.0, the newest 2.x, and enough 2.x versions between for API changes; plus `dev`/`beta` dist-tags as canaries.
+`opencode-ai` 1.x is out of scope, as the spec says (v2.0.0+).
 
 ## D2. Peer range
-Spec says `>=2.0.0`. Since 2.0.0 is not installable, a `>=2.0.0` peer range would reject every real opencode. Use no hard peer range
-and detect capabilities at runtime (spec section 11 already requires this).
+Spec says `>=2.0.0` with no upper bound. Keep it. Plugin API types come from `@opencode/plugin` (latest 2.4.3), not `@opencode-ai/plugin`.
