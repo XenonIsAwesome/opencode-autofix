@@ -15,11 +15,11 @@ describe("remote parsing (spec 5)", () => {
   test("scp style", () => {
     expect(parseRemote("git@gitlab.com:grp/sub/p.git")?.path).toBe("grp/sub/p");
   });
-  test("host mapping: https default, ssh unmapped, alias", () => {
+  test("host mapping: https default, ssh guessed, alias", () => {
     const https = parseRemote("https://gl.corp/x/y.git")!;
     expect(mapRemote(https, {})).toEqual({ baseUrl: "https://gl.corp", projectPath: "x/y" });
     const ssh = parseRemote("ssh://git@git.internal:2222/x/y.git")!;
-    expect("unmapped" in mapRemote(ssh, {})).toBe(true);
+    expect(mapRemote(ssh, {})).toEqual({ baseUrl: "https://git.internal", projectPath: "x/y" }); // guessed: web host = ssh host, port dropped
     expect(mapRemote(ssh, { "gl.corp": { baseUrl: "https://gl.corp", sshAliases: ["git.internal:2222"] } })).toEqual({ baseUrl: "https://gl.corp", projectPath: "x/y" });
   });
   test("gitlab.com ssh remotes map to the https web host", () => {

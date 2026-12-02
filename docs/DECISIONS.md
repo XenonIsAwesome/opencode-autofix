@@ -33,3 +33,6 @@ Failure counters and "needs you" persist across restarts; the per-branch toggle 
 
 ## D8 — The git tag is the source of truth for the version
 `package.json` and `src/version.ts` hold the placeholder `0.0.0-dev`; nothing is edited to release. `scripts/version.sh` resolves the version (`RELEASE_VERSION` from the release workflow, else the tag on HEAD, else `0.0.0-dev.<commits>.g<sha>` for untagged builds) and refuses anything that is not semver. `scripts/set-version.sh` stamps it into `package.json` and `src/version.ts` at build time (not committed), so the npm tarball, the bundle name, the offline zip, the INSTALL file and `opencode-autofix version` all carry the tag's version. To release: `git tag v1.2.3 && git push origin v1.2.3` (a hyphen suffix such as `v1.2.3-rc.1` makes a pre-release).
+
+## D9 — SSH remotes are mapped by default
+Supersedes the "never guess for ssh" rule. An ssh/scp remote with no `hosts` entry is assumed to serve the web UI at `https://<ssh host>` (port dropped; `ssh.`/`altssh.gitlab.com` become `gitlab.com`). A wrong guess ends as "project not found" with a hint to add `hosts` + `sshAliases`, never as a silent failure. A configured `baseUrl`/`sshAliases` entry always wins.

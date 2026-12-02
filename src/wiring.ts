@@ -23,7 +23,6 @@ export function makeResolver(d: WiringDeps) {
     if (!parsed) return { ok: false, status: "unmapped", detail: `cannot parse remote URL` };
     const cfg = d.getConfig();
     const mapped = mapRemote(parsed, toHostMap(cfg));
-    if ("unmapped" in mapped) return { ok: false, status: "unmapped", detail: mapped.unmapped };
     const host = new URL(mapped.baseUrl).host.toLowerCase();
     const settings = cfg.hosts[host] ?? Object.values(cfg.hosts).find((h) => h.baseUrl && new URL(h.baseUrl).host.toLowerCase() === host);
     const cred = await resolveCredential(host, settings, { env: d.env, exec: d.exec, store: d.tokens });
@@ -46,7 +45,7 @@ export function makeResolver(d: WiringDeps) {
     }
     try {
       const repo = await provider.findRepo(mapped.projectPath);
-      if (!repo) return { ok: false, status: "unmapped", detail: `project ${mapped.projectPath} not found on ${host} (or no access)` };
+      if (!repo) return { ok: false, status: "unmapped", detail: `project ${mapped.projectPath} not found on ${host} (or no access)${parsed.scheme === "ssh" ? `; the ssh remote was assumed to be served at ${mapped.baseUrl}. If the web address differs, set it under \"hosts\" with sshAliases` : ""}` };
       return { ok: true, provider, repo, branch: git.branch, branchKey: `${git.root}|${git.branch}`, mrKey: (n) => `${host}/${mapped.projectPath}!${n}` };
     } catch (e: any) {
       const status = e?.status === 401 || e?.status === 403 ? "auth-expired" : "offline";

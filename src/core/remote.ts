@@ -15,8 +15,8 @@ export function parseRemote(url: string): ParsedRemote | undefined {
 export interface HostConfig { baseUrl?: string; sshAliases?: string[] }
 export type HostMap = Record<string, HostConfig>;
 
-/** Map a remote to a web base URL and project path. Never guesses for ssh hosts that differ from the web host. */
-export function mapRemote(r: ParsedRemote, hosts: HostMap): { baseUrl: string; projectPath: string } | { unmapped: string } {
+/** Map a remote to a web base URL and project path. Ssh hosts without a config entry are assumed to serve the web UI over https on the same host. */
+export function mapRemote(r: ParsedRemote, hosts: HostMap): { baseUrl: string; projectPath: string } {
   const hostPort = r.port ? `${r.host}:${r.port}` : r.host;
   for (const [, cfg] of Object.entries(hosts)) {
     if (cfg.sshAliases?.some((a) => a.toLowerCase() === hostPort || a.toLowerCase() === r.host) && cfg.baseUrl) {
@@ -29,9 +29,11 @@ export function mapRemote(r: ParsedRemote, hosts: HostMap): { baseUrl: string; p
     const base = `${r.scheme}://${hostPort}`;
     return split(base, r.path);
   }
-  // gitlab.com is the one SSH host whose web address is known for certain (its ssh endpoints are ssh./altssh.gitlab.com).
-  if (r.scheme === "ssh" && /^(?:(?:alt)?ssh\.)?gitlab\.com$/.test(r.host)) return split("https://gitlab.com", r.path);
-  return { unmapped: `No base URL known for ssh host ${hostPort}. Add it to "hosts" with sshAliases in the config.` };
+  // SSH remote with no configured mapping: assume the web UI lives at https://<ssh host> (true for gitlab.com and most
+  // self-hosted instances). The ssh port is not the web port, so it is dropped. A wrong guess surfaces as "project not found".
+  // ssh./altssh.gitlab.com are gitlab.com's ssh-only endpoints.
+  const host = /^(?:alt)?ssh\.gitlab\.com$/.test(r.host) ? "gitlab.com" : r.host;
+  return split(`https://${host}`, r.path);
 }
 
 function split(baseUrl: string, path: string) {
