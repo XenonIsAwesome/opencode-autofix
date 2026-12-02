@@ -29,6 +29,8 @@ export function mapRemote(r: ParsedRemote, hosts: HostMap): { baseUrl: string; p
     const base = `${r.scheme}://${hostPort}`;
     return split(base, r.path);
   }
+  // gitlab.com is the one SSH host whose web address is known for certain (its ssh endpoints are ssh./altssh.gitlab.com).
+  if (r.scheme === "ssh" && /^(?:(?:alt)?ssh\.)?gitlab\.com$/.test(r.host)) return split("https://gitlab.com", r.path);
   return { unmapped: `No base URL known for ssh host ${hostPort}. Add it to "hosts" with sshAliases in the config.` };
 }
 
