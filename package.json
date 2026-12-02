@@ -1,6 +1,6 @@
 {
   "name": "opencode-autofix",
-  "version": "0.1.0",
+  "version": "0.0.0-dev",
   "description": "opencode plugin that watches the GitLab merge request of the current branch and hands CI failures and review comments to the agent",
   "type": "module",
   "license": "MIT",
