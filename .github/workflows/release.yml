@@ -1,7 +1,7 @@
 name: release
 on:
   push:
-    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"] # a shell glob (it also matches v1.2.3x); scripts/version.sh is the real semver validator
   workflow_dispatch: # a manual run is always a dry run: it builds, verifies and uploads workflow artifacts, and never publishes
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- CI hardening: frozen lockfile only, opencode CLI pinned by committed lockfiles, least-privilege release permissions, stricter tag filter, exact CHANGELOG heading match (`## 1.2.3`), fewer duplicate runs.
+- CI hardening: frozen lockfile only, opencode CLI pinned by committed lockfiles, least-privilege release permissions, a coarser tag pre-filter (`v[0-9]*.[0-9]*.[0-9]*`; `scripts/version.sh` is the real semver check), exact CHANGELOG heading match (`## 1.2.3`), fewer duplicate runs; the canary fails when `latest` cannot be installed or nothing was tested; the sudo network-namespace fallback runs the command as the calling user.
 - TUI: the sidebar dots open the menu on a single click (it opened on press and the release closed it again, so you had to hold).
 - SSH remotes (scp-style and ssh://) work without configuration: the web host is assumed to be the ssh host (override with `hosts` + `sshAliases`). The sidebar shows why a project could not be found.
 - The git tag is the source of truth for the version (`v1.2.3` tag builds version `1.2.3`); no version bump commit is needed.

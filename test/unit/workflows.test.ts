@@ -86,4 +86,13 @@ describe("workflows", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8"));
     for (const [k, v] of Object.entries<string>({ ...pkg.dependencies, ...pkg.devDependencies })) expect([k, v]).not.toEqual([k, "latest"]);
   });
+  test("canary only skips optional tags and never passes having tested nothing", () => {
+    const t = readFileSync("scripts/canary.sh", "utf8");
+    expect(t).toContain('[ "$tag" = latest ]');
+    expect(t).toContain('[ "$tested" -gt 0 ]');
+  });
+  test("netns sudo fallback runs the command as the calling user", () => {
+    const t = readFileSync("scripts/netns.sh", "utf8");
+    expect(t).toContain('setpriv "--reuid=$(id -u)"');
+  });
 });
