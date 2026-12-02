@@ -75,6 +75,7 @@ describe("workflows", () => {
     expect(t).toContain('"opencode-autofix-$VERSION.tgz"');
     expect(t).toContain("gh release upload");
     expect(t).toContain("--clobber");
+    expect(t).toContain('gh release edit "$TAG" --prerelease="$PRERELEASE"');
   });
   test("gitlab-matrix cancels superseded PR runs only; canary keeps pipefail explicit", () => {
     const g = load("gitlab-matrix.yml");
