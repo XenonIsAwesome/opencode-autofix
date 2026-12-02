@@ -1,1 +1,2 @@
-preload = ["@opentui/solid/preload"]
+[test]
+preload = ["./test/preload.ts", "@opentui/solid/preload"]

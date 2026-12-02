@@ -60,6 +60,12 @@ export class Controller {
     if (!s) throw new Error(`unknown session ${id}`);
     return s;
   }
+  /** After a restart: switch autofix back on for a session whose branch had it on (spec section 5). */
+  async restore(id: string) {
+    const s = this.sess(id); if (s.enabled) return;
+    const res = await this.d.resolve(s.dir);
+    if (res.ok && this.d.persist.getToggle(id, res.branchKey)) await this.enable(id);
+  }
   dirOf(id: string): string { return this.sess(id).dir; }
   attach(id: string, dir: string) {
     if (this.s.has(id)) return;
@@ -117,7 +123,7 @@ export class Controller {
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
       const first = s.mrKey !== res.mrKey(cr.number);
       s.cr = cr; s.mrKey = res.mrKey(cr.number);
-      if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.lastGate = undefined; }
+      if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
       if (this.d.lock && s.enabled && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
       s.detail = undefined;
@@ -140,6 +146,8 @@ export class Controller {
     try {
       if (!s.enabled) { await this.viewTick(s); return; }
       s.ticks++;
+      // The user may have switched branches: re-resolve now and then and follow the new branch (and its remembered toggle).
+      if (s.cr && s.res && s.ticks % 6 === 0) await this.followBranch(s);
       if (!s.cr || !s.res || s.status === "other-instance" || s.status === "unmapped" || s.status === "no-git" || s.status === "not-authenticated") await this.detect(s);
       if (!s.cr || !s.res || !s.mrKey) return;
       if (this.d.lock && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
@@ -170,6 +178,17 @@ export class Controller {
       if (!s.working && s.status !== "needs-you") s.status = "watching";
       await this.flush(s);
     } catch (e) { this.fail(s, e); } finally { s.polling = false; this.emit(s); }
+  }
+  private async followBranch(s: Sess) {
+    const res = await this.d.resolve(s.dir);
+    if (!res.ok || res.branchKey === s.branchKey) return;
+    this.d.host.log("info", `branch changed: ${s.branchKey} -> ${res.branchKey}`);
+    if (s.mrKey) this.d.lock?.release(s.mrKey);
+    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.lastGate = undefined;
+    const want = this.d.persist.getToggle(s.id, res.branchKey);
+    if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
+    else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
+    await this.detect(s);
   }
   /** Poll for display only: no events are queued or delivered, and nothing is written to the persisted MR state. */
   private async viewTick(s: Sess) {
@@ -245,7 +264,7 @@ export class Controller {
   private persistMr(s: Sess, failedNow = false) {
     if (!s.mrKey) return;
     const st = this.d.persist.getMr(s.mrKey);
-    this.d.persist.setMr(s.mrKey, { ...st, handled: s.queue.handledIds().slice(-500), failures: { fingerprint: undefined, count: s.counter.rounds }, hadFailure: failedNow || (st.hadFailure && s.counter.rounds > 0) });
+    this.d.persist.setMr(s.mrKey, { ...st, handled: s.queue.handledIds().slice(-500), failures: { fingerprint: s.counter.fingerprint, count: s.counter.rounds }, hadFailure: failedNow || (st.hadFailure && s.counter.rounds > 0) });
   }
 
   // ---------- status and tools ----------
@@ -266,7 +285,8 @@ export class Controller {
     const s = this.sess(id);
     const first = s.viewedAt === undefined || !this.viewing(s);
     s.viewedAt = this.d.now!();
-    if (first && !s.enabled && this.d.autoStart) this.schedule(s, 0);
+    // A UI asking means someone is looking: refresh now when the data is older than 10 s (or never fetched).
+    if (this.d.autoStart && (first || this.d.now!() - (s.lastPollOk ?? 0) > 10_000)) { if (s.enabled) { if (!s.polling) void this.tick(s); } else this.schedule(s, 0); }
     return this.summarize(s);
   }
   private tool(id: string) {

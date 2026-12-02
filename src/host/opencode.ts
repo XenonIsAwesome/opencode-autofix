@@ -65,6 +65,7 @@ export function createPlugin() {
         let directory = ctx.location?.directory;
         try { const s = await ctx.session.get({ sessionID }); directory = s?.location?.directory ?? s?.directory ?? directory; } catch { /* use the plugin's location */ }
         controller.attach(sessionID, directory);
+        void controller.restore(sessionID).catch((e) => write("warn", `restore failed: ${e}`));
       };
 
       const fmt = (id: string) => {
@@ -77,8 +78,8 @@ export function createPlugin() {
         await ensure(sessionID);
         const [cmd = "", ...rest] = args.trim().split(/\s+/);
         switch (cmd) {
-          case "": { const r = controller.report(sessionID); if (r.enabled) controller.disable(sessionID); else await controller.enable(sessionID); break; }
-          case "on": await controller.enable(sessionID); break;
+          case "": { const r = controller.report(sessionID); if (r.enabled) controller.disable(sessionID); else { const st = await controller.enable(sessionID); if (st === "not-authenticated" || st === "auth-expired") { await run(sessionID, "login"); return; } } break; }
+          case "on": { const st = await controller.enable(sessionID); if (st === "not-authenticated" || st === "auth-expired") { await run(sessionID, "login"); return; } break; }
           case "off": controller.disable(sessionID); break;
           case "status": break;
           case "poll": await controller.pollNow(sessionID); break;

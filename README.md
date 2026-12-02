@@ -16,6 +16,11 @@ An [opencode](https://opencode.ai) plugin that watches the GitLab merge request 
 
 Optional terminal-UI companion (shows notices as toasts): add the `tui` folder from the offline zip to `cli.json` `plugins`. See INSTALL-OFFLINE.md.
 
+## Sidebar section
+A "Merge request" section shows the MR of the current branch: state icon (open green, merged purple, closed red), title, `+additions -deletions`, `#iid`, a CI circle (gray hollow = unknown, blue breathing = running, yellow = stuck, red breathing = running with a failed required job, red = failed, green = passed) and a `...` menu with **Open on GitLab**, **Copy Link** and an **Auto-Fix** checkbox.
+- Terminal UI: automatic in the session sidebar (`docs/img/sidebar-tui.png`).
+- Desktop app (opencode 2.4+): a pinned side-panel tab. List the package in the **global** `opencode.json` `plugins`; see docs/DECISIONS.md D6.
+
 ## Commands
 
 `/autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]`

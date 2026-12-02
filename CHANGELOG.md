@@ -1,4 +1,9 @@
 # Changelog
 
+## Unreleased
+- Sidebar MR section in the TUI and the desktop app: MR state icon, title, +adds/-dels, #iid, CI indicator (six states), context menu (Open on GitLab, Copy Link, Auto-Fix).
+- Desktop GUI plugin (`./gui-experimental`, opencode 2.4+).
+- Failure counters and the per-branch toggle survive a restart; branch switches are followed.
+
 ## 0.1.0
 - First release: GitLab merge request watcher for opencode v2 (TUI and desktop), CI failure, review thread, conflict and state-change delivery, loop safety, PAT/glab/OAuth authentication, TUI toasts.

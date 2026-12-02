@@ -186,3 +186,29 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     expect(seen[seen.length - 1]).toBe("true:passed");
   });
 });
+
+describe("restart and branch behavior (spec sections 5 and 7)", () => {
+  test("failure counter and needs-you survive a restart", async () => {
+    const w = world(); const a = make(w, {});
+    a.c.attach("s1", "/x"); await a.c.enable("s1");
+    for (let i = 0; i < 4; i++) { await a.c.pollNow("s1"); a.c.setIdle("s1", true); w.cr.updatedAt = `u${i + 2}`; w.cr.headSha = `h${i + 2}`; w.pipes = [{ id: 10 + i, sha: `h${i + 2}`, status: "failed", url: "p" }]; }
+    expect(a.c.report("s1").status).toBe("needs-you");
+    // "Restart": a new controller on the same persisted store.
+    const b = make(w, { persist: { getToggle: (s: string, k: string) => !!a.store.toggles[`${s}|${k}`], setToggle() {}, getMr: (k: string) => a.store.mr[k] ?? { handled: [], failures: { count: 0 }, hadFailure: false }, setMr() {} } });
+    b.c.attach("s1", "/x"); await b.c.restore("s1");
+    expect(b.c.report("s1").enabled).toBe(true);
+    expect(b.c.report("s1").status).toBe("needs-you");
+  });
+  test("a branch switch re-detects the MR and applies that branch's remembered toggle", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    let branch = "fix";
+    const { c, store } = make(w, { resolve: async (): Promise<Resolved> => ({ ok: true, provider: w.provider, repo, branch, branchKey: branch, mrKey: (n) => `h/g/p!${n}` }) });
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 0; i < 6; i++) await c.pollNow("s1");
+    expect(c.report("s1").enabled).toBe(true);
+    branch = "other"; store.toggles["s1|other"] = false; w.noMr = true;
+    for (let i = 0; i < 6; i++) await c.pollNow("s1");
+    expect(c.report("s1").enabled).toBe(false);
+    expect(c.report("s1").mr).toBeUndefined();
+  });
+});

@@ -26,4 +26,7 @@ export class AttemptCounter {
   onPass() { this.fp = undefined; this.count = 0; }
   resume() { this.count = 0; }
   get rounds() { return this.count; }
+  get fingerprint() { return this.fp; }
+  /** Rebuild from persisted state so "needs you" and the round count survive a restart. */
+  restore(fp: string | undefined, count: number) { this.fp = fp; this.count = count; }
 }

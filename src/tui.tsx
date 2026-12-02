@@ -80,10 +80,6 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
         return (
           <box flexDirection="row" gap={1}>
             <text fg={mrIcon(mr().state).color} content={mrIcon(mr().state).tui} />
-            <box flexDirection="column" width={3}>
-              <text fg={COLORS.gray} onMouseDown={menu}>···</text>
-              <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} />
-            </box>
             <box flexDirection="column" flexGrow={1}>
               <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" content={mr().title} />
               <box flexDirection="row" gap={1}>
@@ -91,6 +87,10 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
                 <text fg={COLORS.gray} content={`#${mr().number}`} />
                 <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
               </box>
+            </box>
+            <box flexDirection="column" width={3}>
+              <text fg={COLORS.gray} onMouseDown={menu}>···</text>
+              <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} />
             </box>
           </box>
         );
