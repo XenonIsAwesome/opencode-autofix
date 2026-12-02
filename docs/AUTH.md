@@ -26,7 +26,7 @@ GitLab.com has no application shipped with this plugin, so each instance needs o
 1. As an admin: **Admin area → Applications → New application** (or, per user, **Preferences → Applications**).
 2. Name: `opencode-autofix`. **Redirect URI**: `http://127.0.0.1:<port>/callback` (see "Loopback port" below). Scope: `api`. Untick **Confidential**.
 3. Put the *Application ID* into the plugin config: `hosts.<host>.oauthClientId` (see CONFIG.md).
-4. Run `/autofix login` (or `opencode-autofix login <host>`). A browser window opens; tokens are stored with mode 0600 and refreshed automatically (a refresh is single-flight, and a failed refresh turns the status to "auth expired").
+4. Run `opencode-autofix login <host> --oauth` (or `/autofix login` in the agent UI). A browser window opens; tokens are stored with mode 0600 and refreshed automatically (a refresh is single-flight, and a failed refresh turns the status to "auth expired").
 5. On a machine without a browser, use `opencode-autofix login <host> --device` (device authorization grant; needs a GitLab version that supports it — see COMPATIBILITY.md).
 
 ### Loopback port
