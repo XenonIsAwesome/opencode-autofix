@@ -6,7 +6,28 @@
   "license": "MIT",
   "scripts": {
     "test": "bun test test/unit",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun build src/tui.ts --target=bun --outfile dist/opencode-autofix-tui.js"
   },
-  "devDependencies": { "@types/bun": "latest", "typescript": "^5.6.0" }
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.6.0"
+  },
+  "main": "dist/opencode-autofix.js",
+  "bin": {
+    "opencode-autofix": "dist/opencode-autofix.js"
+  },
+  "exports": {
+    ".": "./dist/opencode-autofix.js",
+    "./server": "./dist/opencode-autofix.js",
+    "./tui": "./dist/opencode-autofix-tui.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/opencode-autofix.js",
+    "dist/opencode-autofix-tui.js",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ]
 }

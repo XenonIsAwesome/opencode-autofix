@@ -61,3 +61,9 @@ All items below were observed on both versions unless noted.
 - **MR `updated_at` does NOT change when a new note/discussion is added.** The cheap poll gate must not trust `updated_at` alone; the controller already forces a full fetch every 5th tick (kept, now justified by evidence).
 - ETag is present on MR requests and conditional requests return 304.
 - No `RateLimit-*` headers on this instance (default config) — rate-limit handling relies on 429 + Retry-After only.
+
+### TUI companion plugin (verified on 2.4.3 with a real terminal)
+- A plugin's features come from its package exports: `.`/`./server` = server plugin, `./tui` = TUI plugin, `./gui-experimental` = GUI. TUI plugins are NOT loaded from `.opencode/plugins/*.js`; they need a package (or directory) listed in `cli.json` `"plugins": [...]` (migrated automatically from the old `tui.json` `plugin` key). `file://` module URLs are not accepted — use the package directory path or an npm name.
+- TUI plugin module shape: default export `{id, setup(ctx)}`; `ctx.data.listen(handler)` receives every host event incl. `session.inbox.enqueued`; `ctx.ui.toast.show({title,message,variant,duration})`.
+- `src/tui.ts` listens for inbox items with `metadata.autofix === true` and toasts the first line. Screenshot: docs/img-tui-2.4.3-toast.png.
+- Package exports added to package.json (`./tui` → dist/opencode-autofix-tui.js). Still to verify on 2.0.0 and desktop.
