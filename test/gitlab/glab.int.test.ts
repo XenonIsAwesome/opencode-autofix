@@ -26,7 +26,7 @@ const have = (() => { try { execFileSync("glab", ["--version"], { stdio: "ignore
     const cred = await resolveCredential(host, undefined, { env: {}, exec: defaultExec, store: new TokenStore(join(home, "store")) });
     expect(cred?.method).toBe("glab"); expect(cred?.token).toBe(tok);
     const v = await verifyCredential(new Http({ baseUrl: URL_!, getToken: async () => cred!.token }), path);
-    expect(v.ok).toBe(true); expect(v.user).toBe("glabuser");
+    expect(v.problems).toEqual([]); expect(v.ok).toBe(true); expect(v.user).toBe("glabuser");
   });
   test("a host glab does not know yields no credential (no crash)", async () => {
     const cred = await resolveCredential("nope.invalid", undefined, { env: {}, exec: defaultExec, store: new TokenStore(join(home, "store2")) });
