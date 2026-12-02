@@ -1,0 +1,22 @@
+# Configuration
+
+One JSON file, `opencode-autofix.json`, read from the opencode config directory (`$XDG_CONFIG_HOME/opencode/`), with an optional project override at
+`<repo>/.opencode/opencode-autofix.json`. Plugin options passed through opencode's own config are merged last. Invalid values are reported in `/autofix status`
+and the default is used; the plugin never crashes on bad config.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `hosts.<host>.baseUrl` | inferred from an https remote | Web base URL of the GitLab instance. Required for ssh remotes. Include a sub-path for instances such as `https://host/gitlab`. |
+| `hosts.<host>.sshAliases` | none | `host` or `host:port` values that the git remote uses for SSH and that map to this web host. |
+| `hosts.<host>.auth` | auto-detect | `token`, `glab` or `oauth`. Forces a method for the host. |
+| `hosts.<host>.oauthClientId` | none | Application ID of the OAuth application registered on the instance. |
+| `hosts.<host>.caFile` | `NODE_EXTRA_CA_CERTS` | PEM bundle for a private CA. |
+| `hosts.<host>.insecureSkipTlsVerify` | `false` | Disables TLS verification for this host only. Logs a warning on every request. |
+| `polling.fastSeconds` | 10 | Interval while a pipeline runs and for two minutes after an event. Never below 5. |
+| `polling.idleSeconds` | 60 | Interval otherwise, and while no MR exists. |
+| `polling.maxBackoffSeconds` | 300 | Cap for exponential backoff after errors or 429. |
+| `autofix.maxAttempts` | 3 | Fix rounds for the same failure before the status becomes "needs you". |
+| `autofix.logTailLines` | 200 | Lines of each failed job's log sent to the agent. |
+
+Environment variables: `OPENCODE_AUTOFIX_GITLAB_TOKEN` then `GITLAB_TOKEN` (token), `OPENCODE_AUTOFIX_DEBUG=1` (debug log, still redacted), `NODE_EXTRA_CA_CERTS`, `HTTPS_PROXY`.
+State lives in `$XDG_STATE_HOME/opencode-autofix/` (per-MR files, lock files, toggles, rotating `autofix.log`) and never contains tokens.
