@@ -2,11 +2,11 @@
 # Builds every release artifact into release/ from one source tree. Used locally and by release.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=$(node -p "require('./package.json').version")
+VERSION=$(scripts/set-version.sh)   # from the git tag (or RELEASE_VERSION); stamps package.json and src/version.ts
 OUT=release
 rm -rf "$OUT" dist && mkdir -p "$OUT/stage"
 bun run build
-grep -q "VERSION = \"$VERSION\"" src/version.ts || { echo "src/version.ts does not match package.json ($VERSION)" >&2; exit 1; }
+grep -q "VERSION = \"$VERSION\"" dist/opencode-autofix.js || { echo "built bundle does not carry version $VERSION" >&2; exit 1; }
 # npm package
 npm pack --pack-destination "$OUT" >/dev/null
 # single-file bundle (zero runtime dependencies: assert no bare imports remain)

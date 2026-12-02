@@ -30,3 +30,6 @@ Requested by the user: a sidebar section with MR state icon, title, `+adds -dels
 
 ## D7 — Spec gaps closed in this round
 Failure counters and "needs you" persist across restarts; the per-branch toggle is restored on attach; a branch switch is followed (re-detect, that branch's toggle); `/autofix on` and `/autofix` start the login flow when unauthenticated. Still open: shared poller per MR, ETag and `RateLimit-*` use, in-flight HTTP abort on `off`, multi-MR match listing, native toggle UI.
+
+## D8 — The git tag is the source of truth for the version
+`package.json` and `src/version.ts` hold the placeholder `0.0.0-dev`; nothing is edited to release. `scripts/version.sh` resolves the version (`RELEASE_VERSION` from the release workflow, else the tag on HEAD, else `0.0.0-dev.<commits>.g<sha>` for untagged builds) and refuses anything that is not semver. `scripts/set-version.sh` stamps it into `package.json` and `src/version.ts` at build time (not committed), so the npm tarball, the bundle name, the offline zip, the INSTALL file and `opencode-autofix version` all carry the tag's version. To release: `git tag v1.2.3 && git push origin v1.2.3` (a hyphen suffix such as `v1.2.3-rc.1` makes a pre-release).

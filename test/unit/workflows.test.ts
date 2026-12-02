@@ -27,9 +27,11 @@ describe("workflows", () => {
     expect(JSON.stringify(r.jobs.verify.steps)).toContain("scripts/netns.sh");
     expect(JSON.stringify(r.jobs.publish.steps)).not.toContain("secrets.");
   });
-  test("release: tag must equal the package version; hyphen suffix is a pre-release", () => {
+  test("release: the git tag is the source of truth for the version; hyphen suffix is a pre-release", () => {
     const text = readFileSync(`${dir}/release.yml`, "utf8");
-    expect(text).toContain('"${REF_NAME#v}" != "$version"');
+    expect(text).toContain('RELEASE_VERSION="${REF_NAME#v}"');
+    expect(text).toContain("scripts/version.sh");
+    expect(text).not.toContain("require('./package.json').version");
     expect(text).toContain("*-*) echo \"prerelease=true\"");
   });
   test("matrices list the same GitLab and opencode versions as test/versions.json", () => {
