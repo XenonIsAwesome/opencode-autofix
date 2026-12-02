@@ -1,7 +1,7 @@
 // Deterministic OpenAI-compatible mock. Rules are matched against the latest messages; the first match answers.
 // A rule's `reply` is text, or tool calls. Every request is recorded so tests can assert what the agent was told.
 export interface ToolCall { name: string; args: Record<string, unknown> }
-export interface Rule { when: (ctx: { lastUser: string; lastTool?: string; all: string }) => boolean; reply: { text?: string; tools?: ToolCall[] }; once?: boolean }
+export interface Rule { when: (ctx: { lastUser: string; lastTool?: string; all: string }) => boolean; reply: { text?: string; tools?: ToolCall[] } | ((ctx: { lastUser: string; lastTool?: string; all: string }) => { text?: string; tools?: ToolCall[] }); once?: boolean }
 export interface Recorded { lastUser: string; toolNames: string[]; body: any }
 
 export function startMock(rules: Rule[], port = 0) {
@@ -23,7 +23,7 @@ export function startMock(rules: Rule[], port = 0) {
       seen.push({ lastUser: ctx.lastUser, toolNames: (body.tools ?? []).map((t: any) => t.function?.name), body });
       const rule = rules.find((r) => !(r.once && used.has(r)) && r.when(ctx));
       if (rule) used.add(rule);
-      const reply = rule?.reply ?? { text: "ok" };
+      const rr = rule?.reply ?? { text: "ok" }; const reply = typeof rr === "function" ? rr(ctx) : rr;
       const id = `chatcmpl-${++n}`;
       const chunk = (delta: any, finish: string | null = null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 0, model: "mock-1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
       if (!body.stream) {

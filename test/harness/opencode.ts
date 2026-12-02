@@ -8,17 +8,19 @@ export interface Rig { dir: string; repo: string; home: string; url: string; aut
 
 const sh = (cwd: string, ...a: string[]) => new Promise<void>((r) => spawn("git", a, { cwd }).on("close", () => r()));
 
-export async function startRig(o: { bin: string; bundle?: string; install?: (repo: string) => void; gitlabUrl: string; mockUrl: string; port: number; extraEnv?: Record<string, string> }): Promise<Rig> {
+export async function startRig(o: { bin: string; bundle?: string; install?: (repo: string) => void; repoDir?: string; token?: string; gitlabUrl: string; mockUrl: string; port: number; extraEnv?: Record<string, string> }): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), "rig-"));
-  const repo = join(dir, "repo"); const home = join(dir, "home");
+  const repo = o.repoDir ?? join(dir, "repo"); const home = join(dir, "home");
   mkdirSync(join(repo, ".opencode", "plugins"), { recursive: true }); mkdirSync(home, { recursive: true });
   if (o.bundle) cpSync(o.bundle, join(repo, ".opencode", "plugins", "opencode-autofix.js"));
   o.install?.(repo);
   writeFileSync(join(repo, "opencode.json"), JSON.stringify({ model: "mock/mock-1", providers: { mock: { name: "Mock", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: o.mockUrl, apiKey: "x" }, models: { "mock-1": { name: "mock-1" } } } } }));
+  if (!o.repoDir) {
   await sh(repo, "init", "-q", "-b", "feat"); await sh(repo, "config", "user.email", "a@b"); await sh(repo, "config", "user.name", "n");
   writeFileSync(join(repo, "README.md"), "x"); await sh(repo, "add", "."); await sh(repo, "commit", "-qm", "init");
   await sh(repo, "remote", "add", "origin", `${o.gitlabUrl}/g/p.git`);
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local/share"), XDG_STATE_HOME: join(home, ".local/state"), XDG_CACHE_HOME: join(home, ".cache"), OPENCODE_AUTOFIX_GITLAB_TOKEN: "glpat-testtoken123456", OPENCODE_AUTOFIX_DEBUG: "1", ...o.extraEnv };
+  }
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local/share"), XDG_STATE_HOME: join(home, ".local/state"), XDG_CACHE_HOME: join(home, ".cache"), OPENCODE_AUTOFIX_GITLAB_TOKEN: o.token ?? "glpat-testtoken123456", OPENCODE_AUTOFIX_DEBUG: "1", ...o.extraEnv };
   const proc = spawn(o.bin, ["serve", "--port", String(o.port)], { cwd: repo, env });
   let out = ""; proc.stdout!.on("data", (d) => (out += d)); proc.stderr!.on("data", (d) => (out += d));
   const t0 = Date.now(); let pw = "";
