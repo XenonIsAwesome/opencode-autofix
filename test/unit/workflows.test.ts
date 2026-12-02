@@ -71,6 +71,7 @@ describe("workflows", () => {
     expect(t).toContain("fetch-depth: 0");
     expect(t).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
     expect(t).toContain("sha256sum -c SHA256SUMS");
+    expect(t).toContain('"opencode-autofix-$VERSION.tgz"');
     expect(t).toContain("gh release upload");
     expect(t).toContain("--clobber");
   });
@@ -78,5 +79,10 @@ describe("workflows", () => {
     const g = load("gitlab-matrix.yml");
     expect(g.concurrency["cancel-in-progress"]).toContain("pull_request");
     expect(readFileSync(`${dir}/canary.yml`, "utf8")).toMatch(/shell: bash\n\s+run: scripts\/canary\.sh/);
+  });
+  test("every job has a timeout; dependencies are not floating", () => {
+    for (const f of files) for (const [name, j] of Object.entries<any>(load(f).jobs)) if (j["runs-on"]) expect([f, name, typeof j["timeout-minutes"]]).toEqual([f, name, "number"]);
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+    for (const [k, v] of Object.entries<string>({ ...pkg.dependencies, ...pkg.devDependencies })) expect([k, v]).not.toEqual([k, "latest"]);
   });
 });

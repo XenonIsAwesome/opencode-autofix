@@ -78,6 +78,7 @@ jobs:
     needs: [build, verify]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -93,13 +94,14 @@ jobs:
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          # The downloaded artifact must be complete, intact and built for this tag.
+          # The downloaded artifact must be complete, intact and built for this tag: exactly these files, no others.
           (cd release && sha256sum -c SHA256SUMS)
-          for ext in tgz bundle.js zip; do
-            files=$(ls release/*."$ext" 2>/dev/null || true)
-            [ "$(echo "$files" | wc -l)" = 1 ] && [ -n "$files" ] || { echo "::error::expected exactly one *.$ext in release/, found: $files"; exit 1; }
-            case "$files" in *"-$VERSION"[.-]*) ;; *) echo "::error::$files does not carry version $VERSION"; exit 1;; esac
-          done
+          expected=$(printf '%s\n' "opencode-autofix-$VERSION-offline.zip" "opencode-autofix-$VERSION.bundle.js" "opencode-autofix-$VERSION.tgz" SHA256SUMS | sort)
+          actual=$(ls release | sort)
+          if [ "$expected" != "$actual" ]; then
+            printf '::error::release/ does not hold exactly the files for %s.\nexpected:\n%s\nfound:\n%s\n' "$VERSION" "$expected" "$actual"
+            exit 1
+          fi
           flags=""
           [ "$PRERELEASE" = true ] && flags="--prerelease"
           if [ -f CHANGELOG.md ]; then
