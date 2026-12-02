@@ -53,3 +53,11 @@ All items below were observed on both versions unless noted.
 - The plugin loads and `/autofix status` is accepted by the TUI and shown as a command entry ("autofix status").
 - The status text itself is NOT visible: it is delivered as a `resume:false` synthetic notice that stays in the session inbox until the next agent run.
 - Consequence: user-facing status/toasts need a TUI plugin (`api.ui.toast`, sidebar slots). That is the next UI work item.
+
+## Real GitLab observations (test/gitlab/provider.int.test.ts, raw data in test-results/gitlab-<ver>-observations.json)
+### 19.6.2-ce.0 — 8/8 provider integration tests pass
+- `GET /personal_access_tokens/self` works: returns `scopes` and `expires_at`.
+- MR fields present: `has_head_pipeline`, `detailed_merge_status`, `has_conflicts`, `merge_status`.
+- **MR `updated_at` does NOT change when a new note/discussion is added.** The cheap poll gate must not trust `updated_at` alone; the controller already forces a full fetch every 5th tick (kept, now justified by evidence).
+- ETag is present on MR requests and conditional requests return 304.
+- No `RateLimit-*` headers on this instance (default config) — rate-limit handling relies on 429 + Retry-After only.
