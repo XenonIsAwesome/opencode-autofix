@@ -16,6 +16,7 @@ export function makeApi(url: string, token: string): Api {
 }
 
 export async function connect(url: string, container: string): Promise<Real> {
+  await waitUntil("GitLab web", async () => (await fetch(`${url}/users/sign_in`).then((r) => r.status).catch(() => 0)) === 200, 600_000, 5000);
   const admin = "glpat-autofixadmin000000001";
   rb(container, `u=User.find_by_username('root'); t=u.personal_access_tokens.create!(scopes: [:api, :sudo], name: 'autofix-admin', expires_at: 30.days.from_now); t.set_token('${admin}'); t.save!; puts 'ok'`);
   return { url, container, admin, as: (t) => makeApi(url, t), root: makeApi(url, admin) };
