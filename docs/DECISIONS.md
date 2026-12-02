@@ -12,3 +12,9 @@ Spec says `>=2.0.0` with no upper bound. Keep it. Plugin API types come from `@o
 
 ## D3 — npm install path is verified only up to the tarball
 `opencode plugin add` accepts only registry/Git specifiers (a local `.tgz` path is rejected), so installing the package by name cannot be tested offline. The install test unpacks the tarball and loads its `dist/opencode-autofix.js`, and the bundle and offline zip are tested as shipped. A by-name install of the published package is **not run**; it needs the package to be published first.
+
+## D4 — No desktop GUI plugin
+The desktop app shows slash-command results and agent messages, so the product works there. A GUI plugin (`@opencode/plugin/gui`) exists only after 2.0.0, its API is marked experimental, and a version-split UI would double the compatibility surface. Notices addressed only to the user are therefore visible as toasts in the TUI but not in desktop. Revisit when the GUI API is stable on the oldest supported version.
+
+## D5 — Real-LLM behavior is not tested
+All end-to-end runs use a scripted mock model (deterministic, free, offline). They prove delivery, tool use, comments, loop safety and state handling, not the quality of a real agent's fixes.
