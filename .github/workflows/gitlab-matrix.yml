@@ -1,0 +1,29 @@
+name: gitlab-matrix
+# Provider integration tests against real GitLab CE with every supported minor line.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    paths: ["src/gitlab/**", "src/http.ts", "test/gitlab/**", "test/harness/gitlab-real.ts", "scripts/gitlab-int.sh", ".github/workflows/gitlab-matrix.yml"]
+permissions:
+  contents: read
+jobs:
+  gitlab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gitlab: ["16.0.10", "16.11.10", "17.0.8", "17.5.5", "17.11.7", "18.11.15", "19.6.2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile || bun install
+      - run: scripts/gitlab-int.sh ${{ matrix.gitlab }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gitlab-${{ matrix.gitlab }}-observations
+          path: test-results/
+          if-no-files-found: ignore

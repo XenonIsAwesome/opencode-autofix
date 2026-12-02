@@ -1,0 +1,34 @@
+name: e2e
+# Real opencode (TUI-less server mode) + fake GitLab + mock model, on the oldest and newest supported opencode.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        opencode: ["2.0.0", "2.4.3"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile || bun install
+      - run: bun run build
+      - name: Install opencode ${{ matrix.opencode }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/oc" && cd "$RUNNER_TEMP/oc" && npm init -y >/dev/null
+          npm install "@opencode/cli@${{ matrix.opencode }}"
+          echo "OPENCODE_BIN=$RUNNER_TEMP/oc/node_modules/.bin/opencode" >> "$GITHUB_ENV"
+      - run: bun test test/e2e/autofix
+      - run: scripts/release-build.sh
+      - name: Install test with no outside network
+        run: scripts/netns.sh env OPENCODE_BIN="$OPENCODE_BIN" bun test test/e2e/install
