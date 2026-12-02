@@ -7,6 +7,7 @@ export interface ProviderCapabilities {
 }
 export interface RepoRef { host: string; path: string } // path = "group/sub/project"
 export interface ChangeRequest {
+  repo: RepoRef; // where the change request lives (the upstream project for fork MRs)
   number: number; title: string; url: string;
   state: "open" | "merged" | "closed";
   sourceBranch: string; targetBranch: string;
@@ -20,7 +21,9 @@ export interface Thread { id: string; resolved: boolean; resolvable: boolean; fi
 
 export interface ForgeProvider {
   readonly capabilities: ProviderCapabilities;
-  findRepo(remoteUrl: string): Promise<RepoRef | undefined>;
+  /** Resolve a project path to a repo, or undefined when it does not exist or is not visible. */
+  findRepo(path: string): Promise<RepoRef | undefined>;
+  currentUser(): Promise<string>;
   findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
   getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
   listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;
