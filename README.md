@@ -20,6 +20,8 @@ Optional terminal-UI companion (shows notices as toasts): add the `tui` folder f
 A "Merge request" section shows the MR of the current branch: state icon (open green, merged purple, closed red), title, `+additions -deletions`, `#iid`, a CI circle (gray hollow = unknown, blue breathing = running, yellow = stuck, red breathing = running with a failed required job, red = failed, green = passed) and a `...` menu with **Open on GitLab**, **Copy Link** and an **Auto-Fix** checkbox.
 - Terminal UI: automatic in the session sidebar (`docs/img/sidebar-tui.png`).
 - Desktop app (opencode 2.4+): a pinned side-panel tab. List the package in the **global** `opencode.json` `plugins`; see docs/DECISIONS.md D6.
+  - Where it is: open a session, then the side panel (the panel icon at the top right of the session header, next to the task counter). The "Merge request" tab is pinned there. It only shows inside a session, and only when the project's branch has an open merge request.
+  - If you see no tab: the package must be in the **global** `~/.config/opencode/opencode.json` `plugins` (the desktop ignores project-only plugins for GUI panels), desktop must be 2.4 or newer, and the app must be restarted after editing the config.
 
 ## Commands
 
