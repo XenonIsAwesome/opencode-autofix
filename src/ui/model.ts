@@ -20,3 +20,15 @@ export const ciLook = (ci: CiState): { color: string; hollow: boolean; breathing
 })[ci];
 
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);
+
+/** What the section says when there is no merge request to show. */
+export function emptyText(s: { enabled: boolean; status: string; detail?: string } | undefined): string {
+  switch (s?.status) {
+    case "not-authenticated": return "Not signed in to GitLab. Run /autofix login.";
+    case "auth-expired": return "GitLab sign-in expired. Run /autofix login.";
+    case "no-git": return "This directory is not a git repository.";
+    case "unmapped": return "No GitLab remote found for this repository.";
+    case "offline": return `GitLab is unreachable${s.detail ? `: ${s.detail.slice(0, 80)}` : "."}`;
+    default: return s?.enabled ? "Autofix is on, waiting for a merge request." : "No open merge request for this branch.";
+  }
+}

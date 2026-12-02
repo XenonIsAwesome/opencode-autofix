@@ -22,8 +22,9 @@ const llm = startMock(rules, Number(process.env.DEMO_LLM_PORT ?? 4702));
 
 if (existsSync(dir)) rmSync(join(dir, ".git"), { recursive: true, force: true });
 mkdirSync(join(dir, ".opencode", "plugins"), { recursive: true });
-cpSync("dist/opencode-autofix.js", join(dir, ".opencode", "plugins", "opencode-autofix.js"));
-writeFileSync(join(dir, "opencode.json"), JSON.stringify({ model: "mock/mock-1", providers: { mock: { name: "Mock", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: llm.url, apiKey: "x" }, models: { "mock-1": { name: "mock-1" } } } } }));
+const pkg = process.env.DEMO_PKG_DIR; // load the built package (server + TUI + desktop GUI halves) instead of the single server file
+if (!pkg) cpSync("dist/opencode-autofix.js", join(dir, ".opencode", "plugins", "opencode-autofix.js"));
+writeFileSync(join(dir, "opencode.json"), JSON.stringify({ ...(pkg ? { plugins: [pkg] } : {}), model: "mock/mock-1", providers: { mock: { name: "Mock", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: llm.url, apiKey: "x" }, models: { "mock-1": { name: "mock-1" } } } } }));
 writeFileSync(join(dir, "README.md"), "demo\n");
 const git = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { stdio: "ignore" });
 git("init", "-q", "-b", "feat"); git("config", "user.email", "a@b"); git("config", "user.name", "n"); git("add", "."); git("commit", "-qm", "init");

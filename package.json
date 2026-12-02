@@ -7,7 +7,7 @@
   "scripts": {
     "test": "bun test test/unit",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts"
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build"
   },
   "devDependencies": {
     "@opencode/plugin": "^2.4.3",
@@ -27,13 +27,31 @@
     ".": "./dist/opencode-autofix.js",
     "./server": "./dist/opencode-autofix.js",
     "./tui": "./dist/opencode-autofix-tui.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": [
     "dist/opencode-autofix.js",
     "dist/opencode-autofix-tui.js",
     "README.md",
     "LICENSE",
-    "docs"
-  ]
+    "docs",
+    "dist/gui-experimental.cjs"
+  ],
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  }
 }

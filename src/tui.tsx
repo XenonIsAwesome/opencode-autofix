@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, COLORS, fmtDelta, mrIcon } from "./ui/model";
+import { ciLook, COLORS, emptyText, fmtDelta, mrIcon } from "./ui/model";
 import type { Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -73,16 +73,16 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   };
 
   return (
-    <Show when={sum()?.mr} fallback={<box flexDirection="row" gap={1}><text fg={COLORS.gray}>⎇</text><text fg={COLORS.gray} content={sum()?.enabled ? "autofix: waiting for an MR" : "no merge request"} /></box>}>
+    <Show when={sum()?.mr} fallback={<box flexDirection="row" gap={1}><text fg={COLORS.gray}>⎇</text><text fg={COLORS.gray} content={emptyText(sum())} /></box>}>
       {(mr: () => NonNullable<Summary["mr"]>) => {
         const look = () => ciLook(sum()!.ci);
         const ciColor = () => (look().breathing && phase() ? dim(look().color) : look().color);
         return (
           <box flexDirection="row" gap={1}>
             <text fg={mrIcon(mr().state).color} content={mrIcon(mr().state).tui} />
-            <box flexDirection="column" width={1}>
-              <text fg={COLORS.gray} onMouseDown={menu}>⋮</text>
-              <text fg={ciColor()} content={look().hollow ? "○" : "●"} />
+            <box flexDirection="column" width={3}>
+              <text fg={COLORS.gray} onMouseDown={menu}>···</text>
+              <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} />
             </box>
             <box flexDirection="column" flexGrow={1}>
               <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" content={mr().title} />
