@@ -8,11 +8,12 @@ export interface Rig { dir: string; repo: string; home: string; url: string; aut
 
 const sh = (cwd: string, ...a: string[]) => new Promise<void>((r) => spawn("git", a, { cwd }).on("close", () => r()));
 
-export async function startRig(o: { bin: string; bundle: string; gitlabUrl: string; mockUrl: string; port: number; extraEnv?: Record<string, string> }): Promise<Rig> {
+export async function startRig(o: { bin: string; bundle?: string; install?: (repo: string) => void; gitlabUrl: string; mockUrl: string; port: number; extraEnv?: Record<string, string> }): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), "rig-"));
   const repo = join(dir, "repo"); const home = join(dir, "home");
   mkdirSync(join(repo, ".opencode", "plugins"), { recursive: true }); mkdirSync(home, { recursive: true });
-  cpSync(o.bundle, join(repo, ".opencode", "plugins", "opencode-autofix.js"));
+  if (o.bundle) cpSync(o.bundle, join(repo, ".opencode", "plugins", "opencode-autofix.js"));
+  o.install?.(repo);
   writeFileSync(join(repo, "opencode.json"), JSON.stringify({ model: "mock/mock-1", providers: { mock: { name: "Mock", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: o.mockUrl, apiKey: "x" }, models: { "mock-1": { name: "mock-1" } } } } }));
   await sh(repo, "init", "-q", "-b", "feat"); await sh(repo, "config", "user.email", "a@b"); await sh(repo, "config", "user.name", "n");
   writeFileSync(join(repo, "README.md"), "x"); await sh(repo, "add", "."); await sh(repo, "commit", "-qm", "init");

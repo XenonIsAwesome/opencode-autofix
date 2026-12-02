@@ -9,3 +9,6 @@ Decision: the matrix uses `@opencode/cli` 2.0.0, the newest 2.x, and enough 2.x 
 
 ## D2. Peer range
 Spec says `>=2.0.0` with no upper bound. Keep it. Plugin API types come from `@opencode/plugin` (latest 2.4.3), not `@opencode-ai/plugin`.
+
+## D3 — npm install path is verified only up to the tarball
+`opencode plugin add` accepts only registry/Git specifiers (a local `.tgz` path is rejected), so installing the package by name cannot be tested offline. The install test unpacks the tarball and loads its `dist/opencode-autofix.js`, and the bundle and offline zip are tested as shipped. A by-name install of the published package is **not run**; it needs the package to be published first.

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Builds every release artifact into release/ from one source tree. Used locally and by release.yml.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VERSION=$(node -p "require('./package.json').version")
+OUT=release
+rm -rf "$OUT" dist && mkdir -p "$OUT/stage"
+bun run build
+grep -q "VERSION = \"$VERSION\"" src/version.ts || { echo "src/version.ts does not match package.json ($VERSION)" >&2; exit 1; }
+# npm package
+npm pack --pack-destination "$OUT" >/dev/null
+# single-file bundle (zero runtime dependencies: assert no bare imports remain)
+cp dist/opencode-autofix.js "$OUT/opencode-autofix-$VERSION.bundle.js"
+node -e '
+const {builtinModules}=require("module");const src=require("fs").readFileSync(process.argv[1],"utf8");
+const bad=[...src.matchAll(/^\s*(?:import|export)\b[^;\n]*?from\s*["\x27]([^"\x27]+)["\x27]/gm)].map(m=>m[1]).filter(m=>!(m.startsWith("node:")||builtinModules.includes(m)));
+if(bad.length){console.error("bundle has non-builtin imports: "+[...new Set(bad)].join(", "));process.exit(1)}' "$OUT/opencode-autofix-$VERSION.bundle.js"
+# offline zip
+S="$OUT/stage/opencode-autofix-$VERSION-offline"
+mkdir -p "$S/tui"
+cp dist/opencode-autofix.js "$S/opencode-autofix.js"
+cp dist/opencode-autofix-tui.js "$S/tui/tui.js"
+cp LICENSE "$S/"
+sed "s/@VERSION@/$VERSION/g" scripts/INSTALL-OFFLINE.md.in > "$S/INSTALL-OFFLINE.md"
+( cd "$S" && sha256sum opencode-autofix.js tui/tui.js > SHA256SUMS )
+( cd "$OUT/stage" && zip -qr "../opencode-autofix-$VERSION-offline.zip" "opencode-autofix-$VERSION-offline" )
+rm -rf "$OUT/stage"
+( cd "$OUT" && sha256sum ./*.tgz ./*.bundle.js ./*.zip | sed 's# \./# #' > SHA256SUMS )
+ls -la "$OUT"
