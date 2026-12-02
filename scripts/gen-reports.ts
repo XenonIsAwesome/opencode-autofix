@@ -14,6 +14,7 @@ for (const v of versions) {
 }
 c += `\n## opencode (real, isolated profile, scripted mock model, fake GitLab)\n\n| opencode | Server e2e (autofix, resilience, install) | TUI (real terminal) | Desktop (real Electron app) |\n| --- | --- | --- | --- |\n`;
 for (const [v, r] of Object.entries<any>(results.opencode)) c += `| ${v} | ${r.e2e} | ${r.tui} | ${r.desktop} |\n`;
+c += `\n## Known differences and limits\n\n- Tool options: 2.0.0 takes \`{pinned:true}\`, 2.4.3 takes \`{codemode:{pinned:true}}\`; the adapter probes which one applies.\n- Command route: the body field is \`command\` on 2.0.0 and \`name\` on 2.4.3 (only matters to harnesses).\n- TUI companion plugin (toasts): loaded from a plain directory on both versions; a package directory with \`exports\` loaded on 2.4.3 only.\n- Desktop: the slash command, delivery and agent replies work on 2.0.0 and 2.4.3; there is no toast or status panel (a GUI plugin API exists only after 2.0.0 and was not built). Notices that are not addressed to the agent are therefore visible only in the TUI.\n- Device flow depends on the GitLab version (see table).\n`;
 c += `\nDifferences found between versions are listed in docs/RESEARCH.md ("Findings from the first end-to-end runs", "TUI", "Desktop").\n`;
 writeFileSync("docs/COMPATIBILITY.md", c);
 

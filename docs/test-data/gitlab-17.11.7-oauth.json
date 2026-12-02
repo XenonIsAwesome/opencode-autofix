@@ -1,0 +1,13 @@
+{
+  "gitlab": "17.11.7",
+  "refreshTokenIssued": true,
+  "expiresInSeconds": 7200,
+  "refreshWorks": true,
+  "randomLoopbackPortAcceptedWhenRegisteredWithoutPort": true,
+  "deviceFlow": {
+    "available": true,
+    "hasVerificationUri": true,
+    "interval": 5
+  },
+  "deviceVerificationPageReachable": true
+}

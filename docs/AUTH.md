@@ -27,11 +27,11 @@ GitLab.com has no application shipped with this plugin, so each instance needs o
 2. Name: `opencode-autofix`. **Redirect URI**: `http://127.0.0.1:<port>/callback` (see "Loopback port" below). Scope: `api`. Untick **Confidential**.
 3. Put the *Application ID* into the plugin config: `hosts.<host>.oauthClientId` (see CONFIG.md).
 4. Run `opencode-autofix login <host> --oauth` (or `/autofix login` in the agent UI). A browser window opens; tokens are stored with mode 0600 and refreshed automatically (a refresh is single-flight, and a failed refresh turns the status to "auth expired").
-5. On a machine without a browser, use `opencode-autofix login <host> --device` (device authorization grant; needs a GitLab version that supports it — see COMPATIBILITY.md).
+5. On a machine without a browser, use `opencode-autofix login <host> --device` (device authorization grant; in the tested versions it answered on 17.5.5 and 17.11.7 only, see COMPATIBILITY.md; elsewhere the plugin says so and you use a token or the loopback login).
 
 ### Loopback port
 
-The login listens on `127.0.0.1` on a free port chosen at run time. Whether GitLab accepts a redirect URI registered without a port for any port depends on the version; the measured behavior for every tested version is in COMPATIBILITY.md. If your version requires an exact match, register a fixed port and set it so the listener uses it (see CONFIG.md).
+The login listens on `127.0.0.1` on a free port chosen at run time. On every tested version (16.0 to 19.6) GitLab accepted a random loopback port when the application was registered as `http://127.0.0.1/callback` (no port). Register exactly that URI. (There is no setting for a fixed port; none was needed.)
 
 ## Revoking
 
