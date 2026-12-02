@@ -1,0 +1,115 @@
+// The opencode host adapter (spec section 11). ALL opencode API use lives here. `ctx` is typed loosely on purpose:
+// the plugin is a plain object with no runtime imports, so one bundle loads on every v2 release.
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../config";
+import { Controller } from "../core/controller";
+import { defaultExec } from "../git";
+import { JsonStore, RotatingLog, stateDir } from "../state";
+import { TokenStore } from "../auth/credentials";
+import { makeLock, makePersist, makeResolver } from "../wiring";
+import { redact } from "../core/redact";
+import { VERSION } from "../version";
+
+const textOf = (v: unknown): string => {
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map(textOf).join(" ");
+  if (v && typeof v === "object") { const o = v as any; if (typeof o.text === "string") return o.text; if (o.parts) return textOf(o.parts); if (o.content) return textOf(o.content); }
+  return "";
+};
+
+const J = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
+
+export function createPlugin() {
+  return {
+    id: "opencode-autofix",
+    async setup(ctx: any) {
+      const dir = stateDir();
+      const store = new JsonStore(dir);
+      const log = new RotatingLog(join(dir, "autofix.log"));
+      const write = (l: "debug" | "info" | "warn" | "error", m: string) => log.write(l, redact(m));
+      const configDir = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
+      const cfg = () => loadConfig(configDir, ctx.location?.directory, ctx.options);
+      const caps = { synthetic: typeof ctx.session?.synthetic === "function", idleHook: !!ctx.session?.hook, events: typeof ctx.event?.subscribe === "function", tools: typeof ctx.tool?.transform === "function" };
+      write("info", `opencode-autofix ${VERSION} starting; capabilities ${JSON.stringify(caps)}`);
+
+      const say = async (sessionID: string, text: string, description: string) => {
+        // Visible, non-agent notice: added to the transcript without waking the agent.
+        try { await ctx.session.synthetic({ sessionID, text, description, resume: false, metadata: { autofix: true } }); } catch (e) { write("warn", `notice failed: ${e}`); }
+      };
+      const controller = new Controller({
+        host: {
+          deliver: async (sessionID, messageID, text, description) => { await ctx.session.synthetic({ sessionID, id: undefined, text, description, delivery: "queue", metadata: { autofix: true, messageID } }); },
+          notify: (sessionID, level, message) => { write("info", `[${level}] ${message}`); void say(sessionID, `[autofix] ${message}`, `autofix: ${message.slice(0, 40)}`); },
+          log: write,
+        },
+        resolve: makeResolver({ getConfig: () => cfg().config, exec: defaultExec, env: process.env, store, tokens: new TokenStore(join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-autofix")), log: write }),
+        persist: makePersist(store), lock: makeLock(dir),
+        poll: cfg().config.polling, maxAttempts: cfg().config.autofix.maxAttempts, logTailLines: cfg().config.autofix.logTailLines,
+      });
+
+      const known = new Set<string>();
+      const ensure = async (sessionID: string) => {
+        if (known.has(sessionID)) return;
+        known.add(sessionID);
+        let directory = ctx.location?.directory;
+        try { const s = await ctx.session.get({ sessionID }); directory = s?.location?.directory ?? s?.directory ?? directory; } catch { /* use the plugin's location */ }
+        controller.attach(sessionID, directory);
+      };
+
+      const fmt = (id: string) => {
+        const r = controller.report(id);
+        const ago = r.lastPollOk ? `${Math.round((Date.now() - r.lastPollOk) / 1000)}s ago` : "never";
+        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
+      };
+
+      const run = async (sessionID: string, args: string) => {
+        await ensure(sessionID);
+        const [cmd = "", ...rest] = args.trim().split(/\s+/);
+        switch (cmd) {
+          case "": { const r = controller.report(sessionID); if (r.enabled) controller.disable(sessionID); else await controller.enable(sessionID); break; }
+          case "on": await controller.enable(sessionID); break;
+          case "off": controller.disable(sessionID); break;
+          case "status": break;
+          case "poll": await controller.pollNow(sessionID); break;
+          case "resume": controller.resume(sessionID); break;
+          case "mr": { const n = Number(rest[0]); if (Number.isInteger(n) && n > 0) await controller.pin(sessionID, n); else await say(sessionID, "usage: /autofix mr <iid>", "autofix usage"); break; }
+          case "login": case "logout": case "auth": await say(sessionID, "Authentication: set OPENCODE_AUTOFIX_GITLAB_TOKEN (or GITLAB_TOKEN), or run `glab auth login`. The interactive wizard is not implemented yet.", "autofix auth"); return;
+          default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]", "autofix usage"); return;
+        }
+        await say(sessionID, fmt(sessionID), "autofix status");
+      };
+
+      ctx.command.transform((editor: any) => editor.add({
+        name: "autofix", description: "Watch this branch's GitLab MR and fix CI failures and review comments (/autofix on|off|status|poll|resume|mr <iid>)",
+        execute: async (input: any) => { try { await run(String(input.sessionID), textOf(input.prompt).replace(/^\/?autofix\s*/, "")); } catch (e: any) { write("error", `command failed: ${e?.stack ?? e}`); await say(String(input.sessionID), `autofix error: ${redact(String(e?.message ?? e))}`, "autofix error"); } },
+      }));
+
+      const tool = (name: string, description: string, input: unknown, fn: (sessionID: string, a: any) => Promise<unknown>) => ({
+        name, description, input,
+        execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: typeof r === "string" ? r : JSON.stringify(r, null, 2) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
+      });
+      ctx.tool.transform((editor: any) => {
+        editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({}), (s) => controller.mrStatus(s)));
+        editor.add(tool("autofix_job_log", "More lines of a CI job log than the autofix message contained.", J({ jobId: { type: "number" }, lines: { type: "number" } }, ["jobId"]), (s, a) => controller.jobLog(s, a.jobId, a.lines ?? 500)));
+        editor.add(tool("autofix_reply", "Reply in a merge request thread.", J({ threadId: { type: "string" }, body: { type: "string" } }, ["threadId", "body"]), async (s, a) => { await controller.reply(s, a.threadId, a.body); return "replied"; }));
+        editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" } }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId); return "resolved"; }));
+        editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" } }, ["body"]), async (s, a) => { await controller.comment(s, a.body); return "posted"; }));
+      });
+
+      // Idle/busy and lifecycle from host events; falls back gracefully when the event API is missing.
+      const ac = new AbortController();
+      if (caps.events) void (async () => {
+        try {
+          for await (const ev of ctx.event.subscribe({ signal: ac.signal })) {
+            const sid = ev?.data?.sessionID; if (!sid) continue;
+            if (ev.type === "session.idle") controller.setIdle(String(sid), true);
+            else if (ev.type === "session.status") controller.setIdle(String(sid), ev.data?.status?.type === "idle");
+            else if (ev.type === "session.deleted" || ev.type === "session.archived") { try { controller.disable(String(sid), "session ended"); } catch {} controller.detach(String(sid)); known.delete(String(sid)); }
+          }
+        } catch (e) { if (!ac.signal.aborted) write("warn", `event stream ended: ${e}`); }
+      })();
+      return () => { ac.abort(); controller.dispose(); };
+    },
+  };
+}
