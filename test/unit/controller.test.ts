@@ -385,6 +385,16 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       await new Promise((r) => setTimeout(r, 60));
       expect(delivered).toHaveLength(2); // and goes out when the agent is idle again
     });
+    test("a fork's saved upstream MR is restored (the branch's MR is detected first), and a saved MR that cannot be restored is kept", async () => {
+      const saved: any = { s1: [{ path: "up/p", number: 99 }, { path: "gone/proj", number: 7 }] };
+      const { w, c } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      w.cr.repo = { host: "h", path: "up/p" }; // the branch's MR is in the upstream project of a fork
+      (w.provider as any).findRepo = async (p: string) => (p === "gone/proj" ? undefined : { host: "h", path: p });
+      c.attach("s1", "/x"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]); // restored although the root MR was not detected before
+      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
+      expect(saved.s1).toEqual([{ path: "gone/proj", number: 7 }]); // ... and keeps the one that could not be restored
+    });
     test("an address is resolved by the forge", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);

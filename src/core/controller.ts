@@ -54,7 +54,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that could not be restored now (not ended): kept in the saved list, tried again after a restart */ unrestored?: { path: string; number: number }[]; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -89,14 +89,20 @@ export class Controller {
     const res = await this.d.resolve(s.dir);
     if (!res.ok || s.extrasRestored) return; // not reachable now: the next call tries again
     s.extrasRestored = true;
-    const saved = this.d.persist.getExtras!(s.id); const ended = new Set<number>();
+    // The branch's own MR first: for a fork it lives in the upstream project, which is then a project an added MR may be in.
+    if (!s.cr) await this.detect(s);
+    const saved = this.d.persist.getExtras!(s.id); const ended = new Set<number>(); s.unrestored = [];
     for (const x of saved) {
-      try { const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (repo) await this.addUnit(s, res, repo, x.number, true); }
-      catch (e) { if (e instanceof EndedError) ended.add(x.number); else this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+      try { const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (!repo) throw new Error(`project ${x.path} not found`); await this.addUnit(s, res, repo, x.number, true); }
+      catch (e) { if (e instanceof EndedError) ended.add(x.number); else { s.unrestored.push(x); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); } }
     }
-    if (ended.size) this.d.persist.setExtras?.(s.id, saved.filter((x) => !ended.has(x.number)));
+    if (ended.size) this.saveExtras(s);
   }
-  private saveExtras(root: Sess) { this.d.persist.setExtras?.(root.id, root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! }))); }
+  /** The live added MRs, plus the saved ones that could not be restored just now (so a failed restore never silently drops them). */
+  private saveExtras(root: Sess) {
+    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! }));
+    this.d.persist.setExtras?.(root.id, [...live, ...(root.unrestored ?? []).filter((u) => !live.some((l) => l.number === u.number))]);
+  }
   dirOf(id: string): string { return this.sess(id).dir; }
   private newSess(id: string, dir: string): Sess {
     return { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false, extras: [] };
