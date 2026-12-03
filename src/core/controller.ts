@@ -7,7 +7,7 @@ import { EventQueue, type AutofixEvent } from "./events";
 import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
 import { renderBatch } from "./templates";
-import { deriveCi, type CiState, type Summary } from "./view";
+import { deriveCi, mrPipeline, type CiState, type Summary } from "./view";
 
 export type Status =
   | "off" | "no-git" | "unmapped" | "no-mr" | "mr-found" | "watching" | "working" | "needs-you"
@@ -157,7 +157,7 @@ export class Controller {
       const pipes = await provider.listPipelines(cr.repo, cr.number);
       const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
       s.pipelineStatus = head?.status;
-      await this.refreshView(s, cr, head);
+      await this.refreshView(s, cr, mrPipeline(pipes, cr.headPipelineId));
       // Cheap gate: skip the heavy calls when nothing visible changed. Discussions are re-read every 5th tick regardless,
       // because `updated_at` after new notes is not verified on every GitLab version.
       const gate = `${cr.headSha}|${head?.id}:${head?.status}|${cr.updatedAt}|${cr.hasConflicts}|${cr.state}`;
@@ -200,9 +200,9 @@ export class Controller {
     const pipes = await provider.listPipelines(cr.repo, cr.number);
     const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
     s.pipelineStatus = head?.status;
-    await this.refreshView(s, cr, head);
+    await this.refreshView(s, cr, mrPipeline(pipes, cr.headPipelineId));
   }
-  /** CI indicator state and diff stats. Extra API calls happen only while a pipeline is active, or when the head commit changed. */
+  /** CI indicator state (of the MR's pipeline, not of one commit) and diff stats. Extra API calls happen only while a pipeline is active, or when the head commit changed. */
   private async refreshView(s: Sess, cr: ChangeRequest, head: Pipeline | undefined) {
     const p = s.res!.provider;
     let jobs: Job[] | undefined;

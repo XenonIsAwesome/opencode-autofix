@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deriveCi } from "../../src/core/view";
+import { mrPipeline, deriveCi } from "../../src/core/view";
 import type { Job, Pipeline } from "../../src/core/provider";
 
 const P = (status: Pipeline["status"]): Pipeline => ({ id: 1, sha: "a", status, url: "" });
@@ -17,4 +17,14 @@ describe("deriveCi", () => {
   test("running with a failed required job is running-failing", () => expect(deriveCi(P("running"), [J({ status: "failed" }), J({ status: "running" })], NOW).state).toBe("running-failing"));
   test("a failed allow_failure job does not turn it red", () => expect(deriveCi(P("running"), [J({ status: "failed", allowFailure: true })], NOW).state).toBe("running"));
   test("failure outranks stuck", () => expect(deriveCi(P("running"), [J({ status: "failed" }), J({ status: "pending", stuck: true })], NOW).state).toBe("running-failing"));
+});
+
+describe("mrPipeline", () => {
+  const A: Pipeline = { id: 3, sha: "x", status: "failed", url: "" }, B: Pipeline = { id: 8, sha: "y", status: "success", url: "" };
+  test("the pipeline the forge names wins; otherwise the newest; none is undefined", () => {
+    expect(mrPipeline([A, B], 3)).toBe(A);
+    expect(mrPipeline([A, B])).toBe(B);
+    expect(mrPipeline([A, B], 99)).toBe(B);
+    expect(mrPipeline([])).toBeUndefined();
+  });
 });

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The CI indicator shows the pipeline of the merge request (the forge head pipeline, else the newest MR pipeline), not the pipeline whose commit equals the branch head; merged-results and merge-request pipelines run on another commit and used to show as unknown.
 - CI hardening: frozen lockfile only, opencode CLI pinned by committed lockfiles, least-privilege release permissions, a coarser tag pre-filter (`v[0-9]*.[0-9]*.[0-9]*`; `scripts/version.sh` is the real semver check), exact CHANGELOG heading match (`## 1.2.3`), fewer duplicate runs; the canary fails when `latest` cannot be installed or nothing was tested; the sudo network-namespace fallback runs the command as the calling user.
 - TUI: the sidebar dots open the menu on a single click (it opened on press and the release closed it again, so you had to hold).
 - SSH remotes (scp-style and ssh://) work without configuration: the web host is assumed to be the ssh host (override with `hosts` + `sshAliases`). The sidebar shows why a project could not be found.

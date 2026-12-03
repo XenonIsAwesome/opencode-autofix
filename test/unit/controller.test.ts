@@ -165,6 +165,16 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     expect(v.ci).toBe("running-failing");
     expect(delivered).toHaveLength(0);
   });
+  test("the CI indicator follows the pipeline of the MR, not of the head commit", async () => {
+    // A merge-request / merged-results pipeline runs on its own commit, so no pipeline has the branch head sha (h1).
+    const w = world(); w.pipes = [{ id: 7, sha: "old", status: "failed", url: "p" }, { id: 9, sha: "merge-commit", status: "success", url: "p" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1")); // a UI is looking: display polling runs
+    expect(c.view("s1").ci).toBe("passed"); // newest MR pipeline (9), although neither matches the head sha
+    w.cr.headPipelineId = 7; w.cr.updatedAt = "u2"; // the forge names pipeline 7 as the MR's current pipeline: it wins over "newest"
+    await (c as any).tick((c as any).s.get("s1"));
+    expect(c.view("s1").ci).toBe("failed");
+  });
   test("merged state is kept after autofix switches itself off", async () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
     const { c } = make(w);

@@ -64,7 +64,7 @@ export class GitLabProvider implements ForgeProvider {
   private mapMr(repo: RepoRef, m: any): ChangeRequest {
     const state = m.state === "merged" ? "merged" : m.state === "closed" ? "closed" : "open";
     const conflicts = m.detailed_merge_status ? m.detailed_merge_status === "conflict" : m.has_conflicts ?? m.merge_status === "cannot_be_merged";
-    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), approved: false };
+    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), approved: false, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
   }
 
   async listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]> {

@@ -13,10 +13,19 @@ export interface Summary {
   mr?: MrView; ci: CiState; ciLabel: string;
 }
 
+/**
+ * The pipeline the CI indicator shows: the pipeline of the merge request, not of one commit.
+ * That is the pipeline the forge names as the MR's current one, else the newest pipeline listed for the MR. It is not
+ * matched on the head commit sha: a merged-results or merge-request pipeline runs on a different commit than the branch head.
+ */
+export function mrPipeline(pipes: Pipeline[], headPipelineId?: number): Pipeline | undefined {
+  return pipes.find((p) => p.id === headPipelineId) ?? [...pipes].sort((a, b) => b.id - a.id)[0];
+}
+
 export const STUCK_AFTER_MS = 10 * 60_000;
 
 /**
- * CI indicator state of a change request's head pipeline.
+ * CI indicator state of a change request's pipeline (see mrPipeline).
  * - no pipeline, or finished without a verdict (canceled/skipped/manual): unknown
  * - pending or running: running; stuck when a job is flagged stuck, or has waited for a runner longer than `stuckAfterMs`
  * - pending or running and a job already failed with allow_failure off: running-failing

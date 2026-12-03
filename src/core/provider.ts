@@ -12,6 +12,8 @@ export interface ChangeRequest {
   state: "open" | "merged" | "closed";
   sourceBranch: string; targetBranch: string;
   headSha: string; updatedAt: string;
+  /** The pipeline the forge reports as the change request's current pipeline (GitLab: head_pipeline), when it says so. */
+  headPipelineId?: number;
   hasConflicts: boolean; approved: boolean;
 }
 export interface Pipeline { id: number; sha: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
