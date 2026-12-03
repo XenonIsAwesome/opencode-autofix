@@ -93,7 +93,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   /** A popup placed at a point of the panel (kept inside its width), or under the element that was clicked. */
   const at = (kind: Pop["kind"], mr: number, x: number, y: number, width: number): Pop => {
     const box = panel.getBoundingClientRect();
-    return { kind, mr, x: Math.max(4, Math.min(x - box.left, box.width - width - 4)), y: y - box.top };
+    return { kind, mr, x: Math.max(4, Math.min(x - box.left, box.width - width - 4)), y: Math.max(4, Math.min(y - box.top, window.innerHeight - box.top - (kind === "menu" ? 120 : 8))) };
   };
   const under = (e: MouseEvent, kind: Pop["kind"], mr: number, width: number) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPop(at(kind, mr, r.right - width, r.bottom + 4, width)); };
   // Right click anywhere on the panel opens the menu of the card under the cursor, else of the first merge request.
