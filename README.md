@@ -9,7 +9,7 @@ An [opencode](https://opencode.ai) plugin that watches the GitLab merge request 
 ## Quick start
 
 1. **Install** (pick one):
-   - Online: add the package to your opencode plugins, or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
+   - Online: `opencode plugin add opencode-autofix` (not verified until the package is published to npm; see docs/DECISIONS.md D3), or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
    - Offline: see `INSTALL-OFFLINE.md` inside `opencode-autofix-<version>-offline.zip`.
 2. **Log in** (once per GitLab host): `opencode-autofix login gitlab.example.com` and paste a personal access token with scope `api`, or use `glab auth login`, or OAuth. Details: [docs/AUTH.md](docs/AUTH.md).
 3. **Toggle**: in an opencode session on a branch that has an open merge request, run `/autofix on`. `/autofix status` shows what it sees, `/autofix off` stops it.

@@ -7,7 +7,7 @@ Sections that are process or documentation requirements are covered by a script 
 | --- | --- | --- |
 | 1 | Read this first | scripts/check-traceability.ts (SPEC.md is in the repo); docs/DECISIONS.md |
 | 2 | Scope | test/e2e/autofix.e2e.test.ts (v1 behaviors), test/unit/controller.test.ts |
-| 3 | Autofix behavior | test/unit/detect.test.ts, test/unit/controller.test.ts, test/unit/core.test.ts, test/e2e/autofix.e2e.test.ts |
+| 3 | Autofix behavior | test/unit/detect.test.ts, test/unit/controller.test.ts, test/unit/core.test.ts, test/unit/view.test.ts, test/e2e/autofix.e2e.test.ts |
 | 4 | Architecture | test/unit/controller.test.ts (core runs with a fake host and a fake provider) |
 | 5 | MR detection | test/unit/core.test.ts, test/unit/infra.test.ts, test/gitlab/provider.int.test.ts, test/e2e-real/real.e2e.test.ts |
 | 6 | Authentication | test/unit/infra.test.ts, test/unit/auth.test.ts, test/unit/gitlab.test.ts, test/unit/tls-restart.test.ts (private CA), test/gitlab/oauth.int.test.ts, test/gitlab/glab.int.test.ts |
@@ -19,5 +19,5 @@ Sections that are process or documentation requirements are covered by a script 
 | 12 | Packaging and distribution | scripts/release-build.sh, test/e2e/install.e2e.test.ts, test/unit/workflows.test.ts, .github/workflows/release.yml (workflows not yet run on GitHub) |
 | 13 | Test plan | scripts/check-traceability.ts, test/versions.json |
 | 14 | Build process | docs/DECISIONS.md, git history |
-| 15 | Spec verification | Delivered: subagent report relayed to the user; gaps listed there are open (see the final message) |
+| 15 | Spec verification | The audit was run twice by a subagent; its reports and the follow-up fixes are in the git history and docs/DECISIONS.md (D13). Not a test: the gaps it found are covered by the tests named in rows 3, 6, 7, 12 and 13 |
 | 16 | Research list and definition of done | docs/RESEARCH.md, docs/COMPATIBILITY.md, docs/TEST-REPORT.md |

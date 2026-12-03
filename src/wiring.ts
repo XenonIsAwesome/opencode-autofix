@@ -8,7 +8,7 @@ import { resolveCredential, TokenStore } from "./auth/credentials";
 import { refreshStored } from "./auth/service";
 import { GitLabProvider } from "./gitlab/provider";
 import { Http } from "./http";
-import { JsonStore, Lock, safeKey, emptyMrState, type MrState } from "./state";
+import { JsonStore, Lock, safeKey } from "./state";
 
 export interface WiringDeps { getConfig: () => Config; exec: Exec; env: Record<string, string | undefined>; store: JsonStore; tokens: TokenStore; log: (l: "debug" | "info" | "warn" | "error", m: string) => void }
 
@@ -45,13 +45,20 @@ export function makeResolver(d: WiringDeps) {
     }
     try {
       const repo = await provider.findRepo(mapped.projectPath);
-      if (!repo) return { ok: false, status: "unmapped", detail: `project ${mapped.projectPath} not found on ${host} (or no access)${parsed.scheme === "ssh" ? `; the ssh remote was assumed to be served at ${mapped.baseUrl}. If the web address differs, set it under \"hosts\" with sshAliases` : ""}` };
-      return { ok: true, provider, repo, branch: git.branch, branchKey: `${git.root}|${git.branch}`, mrKey: (n) => `${host}/${mapped.projectPath}!${n}` };
+      if (!repo) return { ok: false, status: "unmapped", detail: `project ${mapped.projectPath} not found on ${host} (or no access). Web address used: ${mapped.baseUrl}${parsed.scheme === "ssh" ? " (assumed from the ssh remote)" : ""}. If that is wrong (another web host, or an instance under a sub-path), set it under "hosts" with baseUrl${parsed.scheme === "ssh" ? " and sshAliases" : ""}` };
+      return { ok: true, provider, repo, branch: git.branch, branchKey: `${git.root}|${git.branch}`, mrKey: (n) => `${host}/${mapped.projectPath}!${n}`, hostNote: parsed.scheme === "ssh" && !settings?.baseUrl ? `${mapped.baseUrl} (assumed from the ssh remote)` : mapped.baseUrl };
     } catch (e: any) {
       const status = e?.status === 401 ? "auth-expired" : "offline"; // only a 401 is an expired login; a 403 is a refusal
       return { ok: false, status, detail: String(e?.message ?? e), error: e };
     }
   };
+}
+
+/** The project path of the repository in `dir` as the forge knows it (from the git remote and the host mapping), or undefined. */
+export async function projectPathFor(dir: string, cfg: Config, exec: Exec): Promise<string | undefined> {
+  const git = await gitContext(dir, exec);
+  const parsed = git?.remoteUrl ? parseRemote(git.remoteUrl) : undefined;
+  return parsed ? mapRemote(parsed, toHostMap(cfg)).projectPath : undefined;
 }
 
 export function makePersist(store: JsonStore) {
@@ -67,4 +74,3 @@ export const makeLock = (dir: string) => {
   const get = (k: string) => locks.get(k) ?? (locks.set(k, new Lock(join(dir, `lock-${safeKey(k)}.json`))), locks.get(k)!);
   return { acquire: (k: string) => get(k).acquire(), release: (k: string) => get(k).release() };
 };
-export type { MrState }; void emptyMrState;

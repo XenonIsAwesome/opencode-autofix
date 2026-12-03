@@ -24,16 +24,6 @@ export class JsonStore {
   }
 }
 
-export interface MrState {
-  headSha?: string;
-  mrState?: string;
-  handledEvents: string[];
-  handledPipelines: Record<string, string>;
-  failures: { fingerprint?: string; count: number };
-  lastEventAt?: number;
-}
-export const emptyMrState = (): MrState => ({ handledEvents: [], handledPipelines: {}, failures: { count: 0 } });
-
 /** Cross-process lock with a heartbeat (spec section 7). */
 export class Lock {
   private timer?: ReturnType<typeof setInterval>;

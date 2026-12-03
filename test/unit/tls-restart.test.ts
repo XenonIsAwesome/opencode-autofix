@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Http } from "../../src/http";
+import { exchangeCode, refreshTokens, deviceStart } from "../../src/auth/oauth";
 import { Controller, type Deps, type Resolved } from "../../src/core/controller";
 
 describe("private CA (spec 6/13)", () => {
@@ -13,6 +14,16 @@ describe("private CA (spec 6/13)", () => {
   const base = `https://localhost:${server.port}`;
   test("untrusted certificate is rejected by default", async () => {
     await expect(new Http({ baseUrl: base, getToken: async () => "t" }).request("GET", "/x")).rejects.toThrow();
+  });
+  test("OAuth (token exchange, refresh, device flow) honors caFile on a private CA, and fails closed without it", async () => {
+    const oauth = Bun.serve({ port: 0, tls: { key: readFileSync(join(d, "k.pem"), "utf8"), cert: readFileSync(join(d, "c.pem"), "utf8") },
+      fetch: () => Response.json({ access_token: "a", refresh_token: "r", expires_in: 60, device_code: "d", user_code: "u", verification_uri: "v", interval: 1 }) });
+    const b = `https://localhost:${oauth.port}`; const tls = { caFile: join(d, "c.pem") };
+    await expect(exchangeCode(b, "cid", "code", "ver", "http://127.0.0.1/cb")).rejects.toThrow(); // no CA: rejected
+    expect((await exchangeCode(b, "cid", "code", "ver", "http://127.0.0.1/cb", tls)).access).toBe("a");
+    expect((await refreshTokens(b, "cid", "r", tls)).access).toBe("a");
+    expect((await deviceStart(b, "cid", tls)).user_code).toBe("u");
+    oauth.stop(true);
   });
   test("caFile makes the private CA trusted", async () => {
     const r = await new Http({ baseUrl: base, getToken: async () => "t", caFile: join(d, "c.pem") }).request("GET", "/x");

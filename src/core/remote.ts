@@ -12,6 +12,7 @@ export function parseRemote(url: string): ParsedRemote | undefined {
   return undefined;
 }
 
+const hostKey = (hosts: HostMap, cfg: HostConfig) => Object.keys(hosts).find((k) => hosts[k] === cfg) ?? "";
 export interface HostConfig { baseUrl?: string; sshAliases?: string[] }
 export type HostMap = Record<string, HostConfig>;
 
@@ -19,8 +20,9 @@ export type HostMap = Record<string, HostConfig>;
 export function mapRemote(r: ParsedRemote, hosts: HostMap): { baseUrl: string; projectPath: string } {
   const hostPort = r.port ? `${r.host}:${r.port}` : r.host;
   for (const [, cfg] of Object.entries(hosts)) {
-    if (cfg.sshAliases?.some((a) => a.toLowerCase() === hostPort || a.toLowerCase() === r.host) && cfg.baseUrl) {
-      return split(cfg.baseUrl, r.path);
+    if (cfg.sshAliases?.some((a) => a.toLowerCase() === hostPort || a.toLowerCase() === r.host)) {
+      // An alias without a baseUrl means "this ssh host is the web host under its config key".
+      return split(cfg.baseUrl ?? `https://${hostKey(hosts, cfg)}`, r.path);
     }
   }
   const direct = hosts[hostPort] ?? hosts[r.host];

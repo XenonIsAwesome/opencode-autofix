@@ -26,6 +26,11 @@ describe("remote parsing (spec 5)", () => {
     for (const u of ["git@gitlab.com:grp/sub/p.git", "ssh://git@altssh.gitlab.com:443/grp/sub/p.git", "git@ssh.gitlab.com:grp/sub/p.git"])
       expect(mapRemote(parseRemote(u)!, {})).toEqual({ baseUrl: "https://gitlab.com", projectPath: "grp/sub/p" });
   });
+  test("an ssh alias without a baseUrl maps to https://<its host key>; a configured baseUrl wins", () => {
+    const ssh = parseRemote("ssh://git@git.internal:2222/x/y.git")!;
+    expect(mapRemote(ssh, { "gl.corp": { sshAliases: ["git.internal:2222"] } })).toEqual({ baseUrl: "https://gl.corp", projectPath: "x/y" });
+    expect(mapRemote(ssh, { "gl.corp": { baseUrl: "https://gl.corp/gitlab", sshAliases: ["git.internal:2222"] } })).toEqual({ baseUrl: "https://gl.corp/gitlab", projectPath: "x/y" });
+  });
   test("sub-path instance", () => {
     const r = parseRemote("https://host/gitlab/grp/p.git")!;
     expect(mapRemote(r, { host: { baseUrl: "https://host/gitlab" } })).toEqual({ baseUrl: "https://host/gitlab", projectPath: "grp/p" });

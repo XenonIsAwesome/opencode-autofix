@@ -4,6 +4,13 @@ import { redact } from "./core/redact";
 export class HttpError extends Error {
   constructor(public status: number, message: string, public retryAfterSeconds?: number) { super(message); }
 }
+export interface TlsOptions { caFile?: string; insecureSkipTlsVerify?: boolean }
+/** fetch() options for a private CA or disabled verification; NODE_EXTRA_CA_CERTS is honored when no caFile is set. Shared by the API client and OAuth. */
+export function tlsInit(t: TlsOptions | undefined, env: Record<string, string | undefined> = process.env): { tls?: Record<string, unknown> } {
+  if (t?.insecureSkipTlsVerify) return { tls: { rejectUnauthorized: false } };
+  const ca = t?.caFile ?? env.NODE_EXTRA_CA_CERTS;
+  return ca ? { tls: { ca: [require("node:fs").readFileSync(ca, "utf8")] } } : {};
+}
 export interface HttpOptions {
   baseUrl: string;
   getToken: () => Promise<string | undefined>;

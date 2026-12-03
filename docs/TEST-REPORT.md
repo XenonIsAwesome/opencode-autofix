@@ -12,6 +12,8 @@ Generated from real runs; combinations that were not run are listed with the rea
 - TUI/desktop UI driving was done by xdotool on Xvfb with GNOME Terminal / the Electron app; Windows and macOS were not run.
 - Installing the npm package by name from a registry (`opencode plugin add opencode-autofix`) was not run: the package is not published. The package-with-exports form of the TUI plugin did not load on 2.0.0 from a local path; the shipped zip uses a plain directory instead.
 - All five GitHub Actions workflows are written and pass actionlint, but none has run on GitHub. The release workflow's steps were exercised locally (tag check, notes extraction, scripts/release-build.sh, install test).
+- TUI and desktop end-to-end runs are not automated in CI: the terminal-UI (Xvfb, GNOME Terminal, xdotool) and desktop (Electron) rigs exist as scripts (scripts/ui-rig.sh, scripts/desktop-rig.sh) and were used for the screenshots in docs/img, but no workflow drives them yet.
+- opencode 2.1.4, 2.2.7, 2.3.2 and 2.4.4: server-level e2e (autofix, 6 tests) run locally only; resilience, install and real-GitLab suites on those versions run on GitHub only.
 
 ## Notes
 

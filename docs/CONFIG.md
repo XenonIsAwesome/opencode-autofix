@@ -6,8 +6,8 @@ and the default is used; the plugin never crashes on bad config.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `hosts.<host>.baseUrl` | inferred from an https remote | Web base URL of the GitLab instance. Required for ssh remotes. Include a sub-path for instances such as `https://host/gitlab`. |
-| `hosts.<host>.sshAliases` | none | `host` or `host:port` values that the git remote uses for SSH and that map to this web host. |
+| `hosts.<host>.baseUrl` | inferred from an https remote | Web base URL of the GitLab instance. Optional: an https remote implies it, and an ssh remote is assumed to be served at `https://<ssh host>` (shown by `/autofix status` as `host:`). Set it when the web address differs from the ssh host or the instance lives under a sub-path, and include that sub-path for instances such as `https://host/gitlab`. |
+| `hosts.<host>.sshAliases` | none | `host` or `host:port` values that the git remote uses for SSH and that map to this web host (with no `baseUrl`, the web host is `https://<this key>`). |
 | `hosts.<host>.auth` | auto-detect | `token`, `glab` or `oauth`. Forces a method for the host. |
 | `hosts.<host>.oauthClientId` | none | Application ID of the OAuth application registered on the instance. |
 | `hosts.<host>.caFile` | `NODE_EXTRA_CA_CERTS` | PEM bundle for a private CA. |

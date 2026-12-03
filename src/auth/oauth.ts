@@ -1,13 +1,15 @@
 // OAuth for GitLab (spec section 6): authorization code with PKCE on a loopback redirect, and the device flow.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { tlsInit, type TlsOptions } from "../http";
 
 export const b64url = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 export const pkcePair = () => { const verifier = b64url(randomBytes(48)); return { verifier, challenge: b64url(createHash("sha256").update(verifier).digest()) }; };
 
 export interface Tokens { access: string; refresh?: string; expiresAt?: number }
-const post = async (base: string, path: string, params: Record<string, string>) => {
-  const r = await fetch(base.replace(/\/+$/, "") + path, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(params) });
+const post = async (base: string, path: string, params: Record<string, string>, tls?: TlsOptions) => {
+  // Same TLS settings as the API client: a private CA (caFile or NODE_EXTRA_CA_CERTS) must work for the token exchange too.
+  const r = await fetch(base.replace(/\/+$/, "") + path, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(params), ...tlsInit(tls) } as RequestInit);
   const j: any = await r.json().catch(() => ({}));
   return { ok: r.ok, status: r.status, j };
 };
@@ -18,13 +20,13 @@ export function authorizeUrl(base: string, clientId: string, redirectUri: string
   for (const [k, v] of Object.entries({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", state, scope: "api", code_challenge: challenge, code_challenge_method: "S256" })) u.searchParams.set(k, v);
   return u.toString();
 }
-export async function exchangeCode(base: string, clientId: string, code: string, verifier: string, redirectUri: string): Promise<Tokens> {
-  const r = await post(base, "/oauth/token", { client_id: clientId, code, grant_type: "authorization_code", redirect_uri: redirectUri, code_verifier: verifier });
+export async function exchangeCode(base: string, clientId: string, code: string, verifier: string, redirectUri: string, tls?: TlsOptions): Promise<Tokens> {
+  const r = await post(base, "/oauth/token", { client_id: clientId, code, grant_type: "authorization_code", redirect_uri: redirectUri, code_verifier: verifier }, tls);
   if (!r.ok) throw new Error(`token exchange failed: ${r.status} ${r.j.error_description ?? r.j.error ?? ""}`);
   return toTokens(r.j);
 }
-export async function refreshTokens(base: string, clientId: string, refresh: string): Promise<Tokens> {
-  const r = await post(base, "/oauth/token", { client_id: clientId, refresh_token: refresh, grant_type: "refresh_token" });
+export async function refreshTokens(base: string, clientId: string, refresh: string, tls?: TlsOptions): Promise<Tokens> {
+  const r = await post(base, "/oauth/token", { client_id: clientId, refresh_token: refresh, grant_type: "refresh_token" }, tls);
   if (!r.ok) throw new Error(`token refresh failed: ${r.status} ${r.j.error_description ?? r.j.error ?? ""}`);
   return { ...toTokens(r.j), refresh: r.j.refresh_token ?? refresh };
 }
@@ -49,16 +51,16 @@ export function loopbackListener(expectedState: string, timeoutMs = 5 * 60_000) 
 }
 
 /** Device authorization grant (GitLab 17.9+, to verify per version). */
-export async function deviceStart(base: string, clientId: string) {
-  const r = await post(base, "/oauth/authorize_device", { client_id: clientId, scope: "api" });
+export async function deviceStart(base: string, clientId: string, tls?: TlsOptions) {
+  const r = await post(base, "/oauth/authorize_device", { client_id: clientId, scope: "api" }, tls);
   if (!r.ok) throw new Error(`device flow not available: ${r.status} ${r.j.error_description ?? r.j.error ?? ""}`);
   return r.j as { device_code: string; user_code: string; verification_uri: string; verification_uri_complete?: string; expires_in: number; interval: number };
 }
-export async function devicePoll(base: string, clientId: string, deviceCode: string, intervalSec: number, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), maxMs = 10 * 60_000): Promise<Tokens> {
+export async function devicePoll(base: string, clientId: string, deviceCode: string, intervalSec: number, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), maxMs = 10 * 60_000, tls?: TlsOptions): Promise<Tokens> {
   let wait = Math.max(intervalSec, 1) * 1000; const t0 = Date.now();
   while (Date.now() - t0 < maxMs) {
     await sleep(wait);
-    const r = await post(base, "/oauth/token", { client_id: clientId, device_code: deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" });
+    const r = await post(base, "/oauth/token", { client_id: clientId, device_code: deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }, tls);
     if (r.ok) return toTokens(r.j);
     if (r.j.error === "slow_down") wait += 5000;
     else if (r.j.error !== "authorization_pending") throw new Error(`device flow failed: ${r.j.error_description ?? r.j.error}`);

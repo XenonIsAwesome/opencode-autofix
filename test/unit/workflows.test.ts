@@ -130,4 +130,9 @@ describe("workflows", () => {
     const t = readFileSync("scripts/netns.sh", "utf8");
     expect(t).toContain('setpriv "--reuid=$(id -u)"');
   });
+  test("package.json declares the opencode peer range >=2.0.0 (optional, no upper bound)", () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+    expect(pkg.peerDependencies["@opencode/cli"]).toBe(">=2.0.0");
+    expect(pkg.peerDependenciesMeta["@opencode/cli"].optional).toBe(true);
+  });
 });

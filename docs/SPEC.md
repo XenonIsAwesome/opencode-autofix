@@ -52,14 +52,14 @@ When autofix is on for an MR, each event below is turned into a message to the a
 
 | Event | What the agent is told | What the agent does |
 | --- | --- | --- |
-| Pipeline failed (on the MR's current head commit) | Failed jobs with stage, name, URL and the tail of each job log (default last 200 lines, configurable) | Diagnoses, fixes, commits, pushes, posts a short summary comment |
+| Pipeline failed (the MR's current pipeline: on the head commit, or on the merge ref for a merged-results pipeline) | Failed jobs with stage, name, URL and the tail of each job log (default last 200 lines, configurable) | Diagnoses, fixes, commits, pushes, posts a short summary comment |
 | Pipeline passed | One-line notice with pipeline URL | Nothing required. Continues any pending comment work |
 | New comment or unresolved thread from someone else | Author, file and line for diff threads, the whole thread text, the diff hunk | Changes code if asked, replies in the thread, resolves it when fixed. Answers questions without resolving |
 | Merge conflict | Source and target branches, conflicting files if the API gives them | Rebases onto the target, resolves, pushes with `--force-with-lease`, posts a summary |
 | MR merged or closed | Notice | Nothing. The plugin switches autofix off and tells the user |
 | MR approved or approval removed | Notice | Nothing. Informational only |
 
-Pipelines for older commits are stale and must be ignored. Only the pipeline of the MR's current head counts. Jobs with `allow_failure: true` do not make a pipeline failed, so they must not trigger a fix on their own.
+Pipelines for older commits are stale and must be ignored. Only the MR's current pipeline counts: one that ran on the head commit, or on the MR's merge ref (merged-results pipelines run on a merge commit, not the head). The pipeline GitLab names as the MR's `head_pipeline` wins when it qualifies, else the newest qualifying one. The CI indicator in the sidebar shows the same pipeline. Jobs with `allow_failure: true` do not make a pipeline failed, so they must not trigger a fix on their own.
 
 **Git rules**
 
@@ -102,7 +102,7 @@ The plugin finds the MR for each session's current branch and keeps looking unti
 
 1. **Git context.** Resolve the repository root, the current branch and the remotes with `git -C <dir>`. Linked worktrees have their own HEAD, so they work without special handling. A detached HEAD means no MR.
 2. **Remote.** Use the branch's configured upstream remote, else `origin`, else the only remote. Parse HTTPS, `ssh://` (with port) and scp-style URLs, nested groups, and instances served under a sub-path such as `https://host/gitlab/`.
-3. **Host mapping.** Map the remote host to the GitLab base URL. When the SSH host or port differs from the web host, the user declares an alias in the config file (section 10). Never guess a base URL silently: if unmapped, say so in the status and the login wizard.
+3. **Host mapping.** Map the remote host to the GitLab base URL. When the SSH host or port differs from the web host, the user declares an alias in the config file (section 10). An SSH remote with no host entry is assumed to be served at `https://<ssh host>` (port dropped); the assumption is shown in `/autofix status` as `host:` and the login output, and when the project is then not found the message says which web address was tried and how to set `hosts.<host>.baseUrl`. A configured `baseUrl` or `sshAliases` entry always wins.
 4. **Project.** Resolve the URL-encoded project path through the API and read its ID and `forked_from_project`.
 5. **Find the MR.** List open MRs by `source_branch` in the project itself. If the project is a fork, also list MRs in the upstream project and keep those whose source project is the fork. This is how fork MRs are found.
 6. **Several matches.** Take the most recently updated open MR and show its IID in the status. `/autofix mr <iid>` pins a different one.
@@ -332,7 +332,7 @@ The plugin is named `opencode-autofix` everywhere: npm package, repository, docs
 | `opencode-autofix-<version>-offline.zip` | Offline installs | The bundle, `LICENSE`, `INSTALL-OFFLINE.md` with the step-by-step install, and the checksums |
 | `SHA256SUMS` | Both | Checksums of every asset above |
 
-- The workflow first checks that the tag, minus the leading `v`, equals the package version, and fails otherwise. A tag with a hyphen suffix, such as `v1.2.0-rc.1`, makes a pre-release.
+- The git tag is the source of truth for the version: the workflow takes the tag minus the leading `v`, requires it to be semver, and stamps it into `package.json` and `src/version.ts` at build time (both hold the placeholder `0.0.0-dev` in git). It then checks that the built bundle carries that version. A tag with a hyphen suffix, such as `v1.2.0-rc.1`, makes a pre-release. The tag filter is the glob `v[0-9]*.[0-9]*.[0-9]*`.
 - It runs the unit tests and the bundle smoke test before building anything.
 - It builds with the same script you run locally, for example `scripts/release-build.sh`, so a local build and a release build are the same.
 - A verification job installs each built artifact into a clean opencode with outside network access blocked, and checks that the plugin loads and that `/autofix status` answers. The release is created only if this passes.
@@ -395,7 +395,7 @@ Each GitLab instance gets a runner (shell or Docker executor, whatever works bes
 
 | Workflow | Runs when | What it does |
 | --- | --- | --- |
-| `ci.yml` | Every push and pull request | Install, lint, type check, unit tests, build, bundle smoke test, traceability check |
+| `ci.yml` | Pushes to `main` and every pull request | Install, lint, type check, unit tests, build, bundle smoke test, traceability check, actionlint |
 | `gitlab-matrix.yml` | Pull requests touching source, nightly, manual | Provider integration tests, one job per GitLab CE version, with `fail-fast: false` |
 | `e2e.yml` | Pull requests touching source, nightly, manual | End-to-end tests with real opencode. Pull requests run the oldest and newest opencode on both surfaces against the oldest and newest GitLab. Nightly and manual runs run the full matrix |
 | `canary.yml` | Nightly, manual | Smoke tests against the newest stable and the newest pre-release or dev opencode. A failure opens or updates an issue |

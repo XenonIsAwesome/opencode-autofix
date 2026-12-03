@@ -3,6 +3,15 @@ import { Http } from "../../src/http";
 import { verifyCredential } from "../../src/auth/verify";
 import { authorizeUrl, b64url, deviceStart, devicePoll, exchangeCode, loopbackListener, pkcePair, refreshTokens } from "../../src/auth/oauth";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { validateConfig } from "../../src/config";
+import { defaultExec } from "../../src/git";
+import { TokenStore } from "../../src/auth/credentials";
+import { authStatus, loginToken, workingMethods } from "../../src/auth/service";
+import { projectPathFor } from "../../src/wiring";
 
 let server: ReturnType<typeof Bun.serve>; let base = ""; let level = 30; let scopes = ["api"]; let polls = 0;
 beforeAll(() => {
@@ -61,5 +70,29 @@ describe("oauth (spec 6)", () => {
     const waits: number[] = [];
     const t = await devicePoll(base, "cid", d.device_code, d.interval, async (ms) => { waits.push(ms); });
     expect(t.access).toBe("DEV"); expect(waits).toEqual([1000, 1000, 6000]);
+  });
+});
+
+describe("login wizard (spec 6)", () => {
+  const deps = (env: Record<string, string> = {}) => {
+    const host = new URL(base).host;
+    return { env, exec: async () => ({ code: 1, stdout: "" }), store: new TokenStore(mkdtempSync(join(tmpdir(), "tok-"))), getConfig: () => validateConfig({ hosts: { [host]: { baseUrl: base } } }) } as any;
+  };
+  test("the project check runs when a project path is given: too little access is reported, enough is fine", async () => {
+    level = 10; const low = await loginToken(new URL(base).host, "good", deps(), "g/p");
+    expect(low.problems.join(" ")).toContain("access level 10");
+    level = 30; expect((await loginToken(new URL(base).host, "good", deps(), "g/p")).ok).toBe(true);
+  });
+  test("it shows which methods already work, and a stored OAuth token's expiry", async () => {
+    const d = deps({ GITLAB_TOKEN: "x" }); const host = new URL(base).host;
+    expect(await workingMethods(host, d)).toBe("methods that work: env (GITLAB_TOKEN)");
+    d.store.set(host, { method: "oauth", token: "good", refresh: "r", expiresAt: Date.parse("2030-01-02T03:04:05Z") });
+    const st = await authStatus(host, d, "g/p");
+    expect(st).toContain("stored oauth"); expect(st).toContain("expires: 2030-01-02T03:04:05.000Z"); expect(st).toContain("refreshed automatically");
+  });
+  test("the project path comes from the git remote (scp-style ssh, nested groups)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-"));
+    for (const a of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@gitlab.com:grp/sub/p.git"]]) execFileSync("git", ["-C", dir, ...a]);
+    expect(await projectPathFor(dir, validateConfig({}), defaultExec)).toBe("grp/sub/p");
   });
 });

@@ -19,16 +19,22 @@ export interface Host {
   log(level: "debug" | "info" | "warn" | "error", msg: string): void;
 }
 export type Resolved =
-  | { ok: true; provider: ForgeProvider; repo: RepoRef; branch: string; branchKey: string; mrKey: (n: number) => string }
+  | { ok: true; provider: ForgeProvider; repo: RepoRef; branch: string; branchKey: string; mrKey: (n: number) => string; /** web address in use, for /autofix status */ hostNote?: string }
   | { ok: false; status: Status; detail: string; error?: unknown };
+/** Per-MR state that survives a restart (spec section 7). Never contains tokens. */
+export interface PersistedMr {
+  handled: string[]; failures: { fingerprint?: string; count: number }; hadFailure: boolean; approved?: boolean; pipeline?: { id: number; status: string };
+  /** last seen head commit, MR state, and the threads seen resolved */
+  headSha?: string; mrState?: string; resolvedThreads?: string[];
+}
 export interface Deps {
   host: Host;
   resolve(dir: string): Promise<Resolved>;
   persist: {
     getToggle(sessionId: string, branchKey: string): boolean;
     setToggle(sessionId: string, branchKey: string, on: boolean): void;
-    getMr(key: string): { handled: string[]; failures: { fingerprint?: string; count: number }; hadFailure: boolean; approved?: boolean; pipeline?: { id: number; status: string } };
-    setMr(key: string, v: { handled: string[]; failures: { fingerprint?: string; count: number }; hadFailure: boolean; approved?: boolean; pipeline?: { id: number; status: string } }): void;
+    getMr(key: string): PersistedMr;
+    setMr(key: string, v: PersistedMr): void;
   };
   lock?: { acquire(key: string): boolean; release(key: string): void };
   poll?: PollConfig; maxAttempts?: number; logTailLines?: number;
@@ -42,7 +48,7 @@ interface Sess {
   res?: Extract<Resolved, { ok: true }>; cr?: ChangeRequest; pinned?: number;
   queue: EventQueue; counter: AttemptCounter; idle: boolean; working: boolean;
   lastGate?: string; ticks: number; errors: number; retryAfter?: number;
-  lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
+  lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -173,7 +179,7 @@ export class Controller {
         const threads = await provider.listThreads(cr.repo, cr.number);
         const events = buildEvents({ cr, headPipeline: head, failedJobs, threads }, new Set(s.queue.handledIds()), { headPipelineStatus: st.pipeline, approved: st.approved, hadFailure: st.hadFailure });
         for (const e of events) if (s.queue.push(e)) s.lastEventAt = this.d.now!();
-        this.d.persist.setMr(s.mrKey, { ...st, approved: cr.approved, pipeline: head ? { id: head.id, status: head.status } : st.pipeline, hadFailure: st.hadFailure });
+        this.d.persist.setMr(s.mrKey, { ...st, approved: cr.approved, pipeline: head ? { id: head.id, status: head.status } : st.pipeline, hadFailure: st.hadFailure, headSha: cr.headSha, mrState: cr.state, resolvedThreads: threads.filter((t) => t.resolvable && t.resolved).map((t) => t.id).slice(-200) });
       }
       void repo;
       if (!s.working && s.status !== "needs-you") s.status = "watching";
@@ -276,7 +282,12 @@ export class Controller {
     const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines! });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }
-    catch (e) { s.working = false; this.d.host.log("error", `delivery failed: ${e}`); }
+    catch (e) {
+      s.working = false; this.d.host.log("error", `delivery failed: ${e}`);
+      // Not silent: tell the user once per session why nothing reaches the agent (status keeps the reason).
+      s.detail = `delivery to the agent failed: ${String((e as any)?.message ?? e).slice(0, 160)}`;
+      if (!s.deliveryWarned) { s.deliveryWarned = true; this.d.host.notify(s.id, "error", `Autofix could not deliver an event to the agent (${s.detail}). See /autofix status.`); }
+    }
   }
   private persistMr(s: Sess, failedNow = false) {
     if (!s.mrKey) return;
@@ -287,7 +298,7 @@ export class Controller {
   // ---------- status and tools ----------
   report(id: string) {
     const s = this.sess(id);
-    return { status: s.status, detail: s.detail, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
+    return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
   }
   private summarize(s: Sess): Summary {
     const cr = s.cr;

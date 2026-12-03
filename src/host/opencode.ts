@@ -7,10 +7,10 @@ import { Controller } from "../core/controller";
 import { defaultExec } from "../git";
 import { JsonStore, RotatingLog, stateDir } from "../state";
 import { TokenStore } from "../auth/credentials";
-import { makeLock, makePersist, makeResolver } from "../wiring";
+import { makeLock, makePersist, makeResolver, projectPathFor } from "../wiring";
 import { redact } from "../core/redact";
 import { VERSION } from "../version";
-import { authStatus, loginOAuth, logout } from "../auth/service";
+import { authStatus, loginOAuth, logout, workingMethods } from "../auth/service";
 import { gitContext } from "../git";
 import { parseRemote } from "../core/remote";
 import { AutofixRpc } from "../rpc";
@@ -68,10 +68,16 @@ export function createPlugin() {
         void controller.restore(sessionID).catch((e) => write("warn", `restore failed: ${e}`));
       };
 
+      // Never degrade silently (spec sections 8 and 11): say in /autofix status what this opencode cannot do and what that costs.
+      const degraded = [
+        !caps.synthetic && "this opencode has no session.synthetic: events cannot be delivered to the agent",
+        !caps.events && "no event stream: busy/idle tracking is unavailable, events may arrive while the agent is working",
+        !caps.tools && "no tool transform hook: the plugin tools are registered without pinning",
+      ].filter((x): x is string => !!x);
       const fmt = (id: string) => {
         const r = controller.report(id);
         const ago = r.lastPollOk ? `${Math.round((Date.now() - r.lastPollOk) / 1000)}s ago` : "never";
-        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
+        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.host ? `host: ${r.host}` : "", r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...degraded.map((d) => `degraded: ${d}`), ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
       };
 
       const run = async (sessionID: string, args: string) => {
@@ -93,11 +99,13 @@ export function createPlugin() {
             if (!host) { await say(sessionID, "No GitLab host found. Pass one: /autofix " + sub + " <host>", "autofix auth"); return; }
             const deps = { env: process.env, exec: defaultExec, store: tokens, getConfig: () => cfg().config };
             if (sub === "logout") { logout(host, deps); await say(sessionID, `Removed stored credentials for ${host}.`, "autofix auth"); return; }
-            if (sub === "status") { await say(sessionID, await authStatus(host, deps), "autofix auth"); return; }
+            const projectPath = await projectPathFor(controller.dirOf(sessionID), cfg().config, defaultExec);
+            if (sub === "status") { await say(sessionID, await authStatus(host, deps, projectPath), "autofix auth"); return; }
+            await say(sessionID, await workingMethods(host, deps), "autofix login"); // show what already works before offering anything
             // login: tokens are never typed into the chat. OAuth runs here when a client ID is configured; otherwise print the terminal command.
             const clientId = cfg().config.hosts[host.toLowerCase()]?.oauthClientId;
             if (clientId) {
-              void loginOAuth(host, deps, (m) => void say(sessionID, `[autofix] ${m}`, "autofix login"), { device: rest.includes("--device") })
+              void loginOAuth(host, deps, (m) => void say(sessionID, `[autofix] ${m}`, "autofix login"), { device: rest.includes("--device"), projectPath })
                 .then((v) => say(sessionID, v.user ? `Logged in to ${host} as ${v.user}.` : `Login failed: ${v.problems.join("; ")}`, "autofix login"))
                 .catch((e) => say(sessionID, `Login failed: ${redact(String(e?.message ?? e))}`, "autofix login"));
               return;

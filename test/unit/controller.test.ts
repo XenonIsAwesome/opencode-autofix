@@ -133,6 +133,21 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
     expect(delivered[0]!.text).not.toContain("glpat-SECRET0123456789abcdef");
     expect(delivered[0]!.text).not.toContain("Bearer glpat");
   });
+  test("per-MR state keeps the last seen head commit, the MR state and the threads seen resolved (spec section 7)", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    w.threads = [{ id: "R", resolvable: true, resolved: true, notes: [{ id: 1, author: "bob", body: "ok", updatedAt: "t", isSelf: false }] }];
+    const { c, store } = make(w) as any;
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    const st: any = Object.values(store.mr)[0];
+    expect(st.headSha).toBe("h1"); expect(st.mrState).toBe("open"); expect(st.resolvedThreads).toEqual(["R"]);
+  });
+  test("a failing delivery is not silent: the user is told once and status keeps the reason", async () => {
+    const w = world(); const { c, notes } = make(w, { host: { deliver: async () => { throw new Error("session.synthetic is not available"); }, notify: (_i: any, l: any, m: any) => { notes.push(`${l}:${m}`); }, log() {} } as any });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    w.cr.updatedAt = "u2"; w.pipes = [{ id: 2, sha: "h1", status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(notes.filter((n) => n.includes("could not deliver"))).toHaveLength(1);
+    expect(c.report("s1").detail).toContain("session.synthetic");
+  });
   test("merged MR switches autofix off with a notice and nothing goes to the agent", async () => {
     const w = world(); w.pipes = []; const { c, delivered, notes } = make(w);
     c.attach("s1", "/x"); await c.enable("s1");

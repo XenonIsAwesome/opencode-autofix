@@ -43,11 +43,15 @@
     "dist/gui-experimental.cjs"
   ],
   "peerDependencies": {
+    "@opencode/cli": ">=2.0.0",
     "@opentui/core": ">=0.8.0",
     "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
+    "@opencode/cli": {
+      "optional": true
+    },
     "@opentui/core": {
       "optional": true
     },

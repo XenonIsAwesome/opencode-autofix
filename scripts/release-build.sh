@@ -2,6 +2,9 @@
 # Builds every release artifact into release/ from one source tree. Used locally and by release.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The version is stamped into package.json and src/version.ts for the build. When both were clean before, put them back at the end,
+# so a local build does not leave a dirty working tree (CI checkouts are throwaway either way).
+if git diff --quiet -- package.json src/version.ts 2>/dev/null; then trap 'git checkout -q -- package.json src/version.ts 2>/dev/null || true' EXIT; fi
 VERSION=$(scripts/set-version.sh)   # from the git tag (or RELEASE_VERSION); stamps package.json and src/version.ts
 OUT=release
 rm -rf "$OUT" dist && mkdir -p "$OUT/stage"
