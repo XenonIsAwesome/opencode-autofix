@@ -194,7 +194,8 @@ export class Controller {
   private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
     if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new Error(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
     // Reserve the number before the first await: the agent may issue several add calls at once, and each must see the others.
-    const adding = (root.adding ??= new Set<number>());
+    if (!root.adding) root.adding = new Set<number>();
+    const adding = root.adding;
     if (adding.has(number)) throw new Error(`MR !${number} is already being added to this session`);
     adding.add(number);
     try { return await this.addUnitReserved(root, res, repo, number, restoring); } finally { adding.delete(number); }
