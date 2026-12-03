@@ -17,10 +17,10 @@ const level = (t: string): "info" | "success" | "warning" | "error" =>
 
 import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { createSignal, ErrorBoundary, onCleanup, Show } from "solid-js";
+import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, COLORS, emptyText, fmtDelta, mrIcon } from "./ui/model";
-import type { Summary } from "./core/view";
+import { ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
+import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
 
@@ -38,7 +38,10 @@ function openUrl(url: string) {
   try { const c = spawn(cmd, args as string[], { detached: true, stdio: "ignore" }); c.on("error", () => {}); c.unref(); } catch { /* no opener available */ }
 }
 
-// Sidebar section: [branch icon] [dots / CI circle] [title / +add -del #iid]. Click the dots for the menu.
+const UNDERLINE = 8; // opentui text attribute bit (TextAttributes.UNDERLINE); a literal so this file imports nothing from opentui
+
+// Sidebar section: one row per merge request: [branch icon] [title / +add -del #iid] [dots / CI circle].
+// Click the title to open the MR, the dots for the menu, the CI circle for the checks panel.
 export function MrSection(props: { ctx: any; sessionID: string }) {
   const { ctx } = props;
   log("mr section render " + props.sessionID + " loc " + JSON.stringify(ctx.location));
@@ -57,44 +60,59 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   onCleanup(() => { clearInterval(poll); clearInterval(breathe); try { off?.(); } catch { /* ignore */ } });
 
   const dim = (c: string) => (c === COLORS.blue ? "#2b5a94" : c === COLORS.red ? "#7a2b29" : c);
-  const menu = async () => {
-    const s = sum(); if (!s?.mr) return;
+  const menu = async (e: MrEntry) => {
+    const s = sum(); if (!s) return;
     const pick = await ctx.ui.dialog.select({
-      title: `MR !${s.mr.number}`,
+      title: `MR !${e.mr.number}`,
       options: [
         { title: "Open on GitLab", value: "open" },
         { title: "Copy Link", value: "copy" },
         { title: `[${s.enabled ? "x" : " "}] Auto-Fix`, description: s.enabled ? "on for this MR" : "off for this MR", value: "toggle" },
       ],
     });
-    if (pick === "open") openUrl(s.mr.url);
-    else if (pick === "copy") { const ok = ctx.renderer?.copyToClipboardOSC52?.(s.mr.url); ctx.ui.toast.show({ title: "autofix", message: ok === false ? "Copy not supported by this terminal" : "Link copied", variant: ok === false ? "warning" : "success", duration: 2500 }); }
+    if (pick === "open") openUrl(e.mr.url);
+    else if (pick === "copy") { const ok = ctx.renderer?.copyToClipboardOSC52?.(e.mr.url); ctx.ui.toast.show({ title: "autofix", message: ok === false ? "Copy not supported by this terminal" : "Link copied", variant: ok === false ? "warning" : "success", duration: 2500 }); }
     else if (pick === "toggle") setSum(await rpc().setEnabled({ sessionID: props.sessionID, enabled: !s.enabled }));
+  };
+  /** The checks panel: the failed jobs (pick one to open it), the counts in the title, and a button to the pipeline. */
+  const checks = async (e: MrEntry) => {
+    const p = ciPanel(e.ciDetail);
+    const counts = p.failed.length ? p.summary : p.rows.map((r) => `${r.count} ${r.label.toLowerCase()}`).join(", ");
+    const options = [
+      ...p.failed.map((j, i) => ({ title: `✗ ${j.name}`, description: "Open job", value: `job:${i}` })),
+      ...(p.pipelineUrl ? [{ title: "Open pipeline", description: "Open the pipeline on GitLab", value: "pipeline" }] : []),
+    ];
+    if (!options.length) { ctx.ui.toast.show({ title: "autofix", message: e.ciLabel, variant: "info", duration: 2500 }); return; }
+    const pick = await ctx.ui.dialog.select({ title: `Checks · MR !${e.mr.number}${counts ? ` · ${counts}` : ` · ${e.ciLabel}`}`, options });
+    if (pick === "pipeline" && p.pipelineUrl) openUrl(p.pipelineUrl);
+    else if (typeof pick === "string" && pick.startsWith("job:")) { const j = p.failed[Number(pick.slice(4))]; if (j?.url) openUrl(j.url); }
+  };
+
+  const row = (e: MrEntry) => {
+    const look = () => ciLook(e.ci);
+    const ciColor = () => (look().breathing && phase() ? dim(look().color) : look().color);
+    return (
+      <box flexDirection="row" gap={1}>
+        <text fg={mrIcon(e.mr.state).color} content={mrIcon(e.mr.state).tui} />
+        <box flexDirection="column" flexGrow={1}>
+          <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" attributes={UNDERLINE} content={e.mr.title} onMouseUp={() => openUrl(e.mr.url)} />
+          <box flexDirection="row" gap={1}>
+            <Show when={e.mr.additions !== undefined}><text fg={COLORS.green} content={fmtDelta(e.mr.additions, "+")} /><text fg={COLORS.red} content={fmtDelta(e.mr.deletions, "-")} /></Show>
+            <text fg={COLORS.gray} content={`#${e.mr.number}`} />
+            <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
+          </box>
+        </box>
+        <box flexDirection="column" width={3}>
+          <text fg={COLORS.gray} onMouseUp={() => void menu(e)}>···</text>
+          <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} onMouseUp={() => void checks(e)} />
+        </box>
+      </box>
+    );
   };
 
   return (
-    <Show when={sum()?.mr} fallback={<box flexDirection="row" gap={1}><text fg={COLORS.gray}>⎇</text><text fg={COLORS.gray} content={emptyText(sum())} /></box>}>
-      {(mr: () => NonNullable<Summary["mr"]>) => {
-        const look = () => ciLook(sum()!.ci);
-        const ciColor = () => (look().breathing && phase() ? dim(look().color) : look().color);
-        return (
-          <box flexDirection="row" gap={1}>
-            <text fg={mrIcon(mr().state).color} content={mrIcon(mr().state).tui} />
-            <box flexDirection="column" flexGrow={1}>
-              <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" content={mr().title} />
-              <box flexDirection="row" gap={1}>
-                <Show when={mr().additions !== undefined}><text fg={COLORS.green} content={fmtDelta(mr().additions, "+")} /><text fg={COLORS.red} content={fmtDelta(mr().deletions, "-")} /></Show>
-                <text fg={COLORS.gray} content={`#${mr().number}`} />
-                <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
-              </box>
-            </box>
-            <box flexDirection="column" width={3}>
-              <text fg={COLORS.gray} onMouseUp={menu}>···</text>
-              <text fg={ciColor()} content={look().hollow ? " ○ " : " ● "} />
-            </box>
-          </box>
-        );
-      }}
+    <Show when={entriesOf(sum()).length} fallback={<box flexDirection="row" gap={1}><text fg={COLORS.gray}>⎇</text><text fg={COLORS.gray} content={emptyText(sum())} /></box>}>
+      <box flexDirection="column" gap={1}><For each={entriesOf(sum())}>{(e) => row(e)}</For></box>
     </Show>
   );
 }

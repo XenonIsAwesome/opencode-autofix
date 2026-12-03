@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isCurrentPipeline, mrPipeline, deriveCi } from "../../src/core/view";
+import { ciDetail, isCurrentPipeline, mrPipeline, deriveCi } from "../../src/core/view";
 import type { Job, Pipeline } from "../../src/core/provider";
 
 const P = (status: Pipeline["status"]): Pipeline => ({ id: 1, sha: "a", status, url: "" });
@@ -31,5 +31,16 @@ describe("mrPipeline / isCurrentPipeline", () => {
     expect(mrPipeline([old, onHead, merged], 3, "H")).toBe(merged); // a named pipeline of an older commit is stale
     expect(mrPipeline([old], undefined, "H")).toBeUndefined(); // only older commits: nothing current yet
     expect(mrPipeline([], undefined, "H")).toBeUndefined();
+  });
+});
+
+describe("ciDetail", () => {
+  test("no pipeline: nothing to show", () => expect(ciDetail(undefined, [])).toBeUndefined());
+  test("lists the failed required jobs and counts the buckets; a failed allow_failure job counts apart", () => {
+    const jobs = [J({ id: 1, name: "e2e (2.0.0)", url: "u1", status: "failed" }), J({ id: 2, name: "lint", status: "failed", allowFailure: true }), J({ id: 3, status: "success" }), J({ id: 4, status: "success" }), J({ id: 5, status: "running" }), J({ id: 6, status: "created" }), J({ id: 7, status: "skipped" }), J({ id: 8, status: "manual" })];
+    const d = ciDetail({ ...P("running"), url: "http://p/1" }, jobs)!;
+    expect(d.pipelineUrl).toBe("http://p/1");
+    expect(d.failed).toEqual([{ name: "e2e (2.0.0)", url: "u1" }]);
+    expect(d.counts).toEqual({ inProgress: 2, passed: 2, skipped: 2, failed: 1, allowedToFail: 1 });
   });
 });

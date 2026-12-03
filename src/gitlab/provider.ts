@@ -39,6 +39,19 @@ export class GitLabProvider implements ForgeProvider {
     try { await this.project(repo); return repo; } catch (e: any) { if (e.status === 404) return undefined; throw e; }
   }
 
+  /** `https://host[/prefix]/group/project/-/merge_requests/12` on this instance -> repo and number. Sub-path instances: the prefix of baseUrl is dropped. */
+  async resolveChangeRequestUrl(url: string): Promise<{ repo: RepoRef; number: number } | undefined> {
+    let u: URL; try { u = new URL(url.trim()); } catch { return undefined; }
+    const base = new URL(this.baseUrl);
+    if (u.host.toLowerCase() !== base.host.toLowerCase()) return undefined;
+    const m = /^(.+?)\/-\/merge_requests\/(\d+)(?:\/|$)/.exec(u.pathname.replace(/^\//, ""));
+    if (!m) return undefined;
+    const prefix = base.pathname.replace(/^\/|\/$/g, "");
+    const path = prefix && m[1]!.startsWith(prefix + "/") ? m[1]!.slice(prefix.length + 1) : m[1]!;
+    const repo = await this.findRepo(path);
+    return repo ? { repo, number: Number(m[2]) } : undefined;
+  }
+
   async findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined> {
     const proj = await this.project(repo);
     const found: ChangeRequest[] = [];

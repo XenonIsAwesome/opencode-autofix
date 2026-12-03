@@ -206,6 +206,8 @@ The agent talks to GitLab only through tools the plugin registers, so no token e
 | `autofix_reply` | Reply in a thread, with the marker |
 | `autofix_resolve_thread` | Resolve a thread |
 | `autofix_comment` | Post a top-level MR comment, with the marker |
+| `autofix_add_mr` | Also watch another MR (number or web address) in this session; it is shown in the panel and its events reach the agent. The other tools then take an optional `mr` |
+| `autofix_remove_mr` | Stop watching an MR added with `autofix_add_mr` |
 
 If opencode can enable tools per session, expose them only while autofix is on. Otherwise they stay registered and return a clear error when autofix is off.
 
@@ -260,6 +262,8 @@ Option 3 must always work, on every supported version, because it is the floor. 
 | `/autofix mr <iid>` | Pin a different MR for this branch |
 | `/autofix resume` | Reset the attempt counter after "needs you" |
 | `/autofix poll` | Poll now |
+
+**CI details and links.** Clicking the CI indicator shows the checks of the MR's pipeline: the failed jobs by name (each opens the job), the counts of the other jobs ("14 in progress, 3 passed, 2 skipped"; one row per non-empty bucket when nothing failed) and a button to the pipeline. Desktop shows a popover, the TUI a panel like the one the dots open. The MR title is a link to the MR, and on desktop a right click anywhere on the MR panel opens the same menu as the dots. When the agent added merge requests (`autofix_add_mr`), the sidebar shows one entry per merge request, the branch's own first.
 
 **Notifications.** Show a toast, or the closest equivalent, when autofix is switched on or off, when it reaches "needs you", when authentication fails, when the MR is merged or closed, and when another session takes over.
 

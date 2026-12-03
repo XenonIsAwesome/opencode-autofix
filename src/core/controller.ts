@@ -7,7 +7,7 @@ import { EventQueue, type AutofixEvent } from "./events";
 import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
 import { renderBatch } from "./templates";
-import { deriveCi, mrPipeline, type CiState, type Summary } from "./view";
+import { ciDetail, deriveCi, mrPipeline, type CiDetail, type CiState, type MrEntry, type Summary } from "./view";
 
 export type Status =
   | "off" | "no-git" | "unmapped" | "no-mr" | "mr-found" | "watching" | "working" | "needs-you"
@@ -35,6 +35,9 @@ export interface Deps {
     setToggle(sessionId: string, branchKey: string, on: boolean): void;
     getMr(key: string): PersistedMr;
     setMr(key: string, v: PersistedMr): void;
+    /** Merge requests the agent added to a session (besides the branch's own), as project path and number. Optional: without it they last until a restart. */
+    getExtras?(sessionId: string): { path: string; number: number }[];
+    setExtras?(sessionId: string, extras: { path: string; number: number }[]): void;
   };
   lock?: { acquire(key: string): boolean; release(key: string): void };
   poll?: PollConfig; maxAttempts?: number; logTailLines?: number;
@@ -50,6 +53,9 @@ interface Sess {
   lastGate?: string; ticks: number; errors: number; retryAfter?: number;
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
+  /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
+  extras: Sess[]; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
 
@@ -68,15 +74,30 @@ export class Controller {
   }
   /** After a restart: switch autofix back on for a session whose branch had it on (spec section 5). */
   async restore(id: string) {
-    const s = this.sess(id); if (s.enabled) return;
+    const s = this.sess(id);
+    await this.restoreExtras(s);
+    if (s.enabled) return;
     const res = await this.d.resolve(s.dir);
     if (res.ok && this.d.persist.getToggle(id, res.branchKey)) await this.enable(id);
   }
+  private async restoreExtras(s: Sess) {
+    for (const x of this.d.persist.getExtras?.(s.id) ?? []) {
+      try { const res = await this.d.resolve(s.dir); if (!res.ok) return; const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (repo) await this.addUnit(s, res, repo, x.number); }
+      catch (e) { this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+    }
+  }
   dirOf(id: string): string { return this.sess(id).dir; }
+  private newSess(id: string, dir: string): Sess {
+    return { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false, extras: [] };
+  }
   attach(id: string, dir: string) {
     if (this.s.has(id)) return;
-    this.s.set(id, { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false });
+    this.s.set(id, this.newSess(id, dir));
   }
+  /** The session's own unit, and the units of the merge requests added to it. Idle/busy belongs to the session. */
+  private root(s: Sess): Sess { return s.owner ?? s; }
+  private units(s: Sess): Sess[] { const r = this.root(s); return [r, ...r.extras]; }
+  private free(s: Sess): boolean { const r = this.root(s); return r.idle && !this.units(r).some((u) => u.working); }
   detach(id: string) { const s = this.s.get(id); if (!s) return; this.stop(s); this.s.delete(id); }
   /** Session deleted or archived: switch off. */
   async enable(id: string): Promise<Status> {
@@ -87,6 +108,7 @@ export class Controller {
     // A newer session takes over an MR that another session in this process is watching.
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
+    for (const x of s.extras) { x.enabled = true; x.abort = new AbortController(); await this.detect(x); if (this.d.autoStart) this.schedule(x, 0); }
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
     return s.status;
@@ -94,11 +116,13 @@ export class Controller {
   disable(id: string, why?: string) {
     const s = this.sess(id);
     this.stop(s); s.enabled = false; s.status = "off";
+    for (const x of s.extras) { x.enabled = false; x.status = "off"; }
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, false);
     this.d.host.notify(id, "info", why ?? "Autofix off.");
-    this.emit(s); this.ensureView(s);
+    this.emit(s); for (const u of this.units(s)) this.ensureView(u);
   }
   private stop(s: Sess) {
+    for (const x of s.extras) this.stop(x);
     if (s.timer) clearTimeout(s.timer); s.timer = undefined; s.abort.abort();
     if (s.mrKey) this.d.lock?.release(s.mrKey);
   }
@@ -111,7 +135,51 @@ export class Controller {
     const s = this.s.get(id); if (!s) return;
     s.idle = idle;
     this.emit(s);
-    if (idle) { if (s.working) { s.working = false; if (s.status === "working") s.status = "watching"; } void this.flush(s); }
+    if (idle) for (const u of this.units(s)) { if (u.working) { u.working = false; if (u.status === "working") u.status = "watching"; } void this.flush(u); }
+  }
+
+  // ---------- merge requests added by the agent ----------
+  /** Start watching another merge request in this session (by number in this repository, or by address). Returns it for the tool's reply. */
+  async track(id: string, ref: string | number): Promise<{ number: number; title: string; url: string; state: string }> {
+    const root = this.sess(id);
+    const res = await this.d.resolve(root.dir);
+    if (!res.ok) throw new Error(`cannot reach the forge for this directory: ${res.detail}`);
+    let repo: RepoRef = res.repo; let number: number;
+    const text = String(ref).trim();
+    if (/^!?\d+$/.test(text)) number = Number(text.replace("!", ""));
+    else {
+      const found = await res.provider.resolveChangeRequestUrl?.(text);
+      if (!found) throw new Error(`not a merge request number or an address of a merge request on this forge: ${text.slice(0, 120)}`);
+      repo = found.repo; number = found.number;
+    }
+    const unit = await this.addUnit(root, res, repo, number);
+    this.d.persist.setExtras?.(id, root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! })));
+    this.emit(root);
+    return { number, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
+  }
+  /** Stop watching a merge request that was added with track. The branch's own merge request cannot be removed. */
+  untrack(id: string, number: number) {
+    const root = this.sess(id);
+    const i = root.extras.findIndex((x) => x.pinned === number);
+    if (i < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
+    const [x] = root.extras.splice(i, 1); this.stop(x!);
+    this.d.persist.setExtras?.(id, root.extras.map((e) => ({ path: e.pinnedRepo!.path, number: e.pinned! })));
+    this.emit(root);
+  }
+  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number): Promise<Sess> {
+    const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
+    if (this.units(root).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is already watched in this session`);
+    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
+    let cr: ChangeRequest;
+    try { cr = await res.provider.getChangeRequest(repo, number); }
+    catch (e) { throw new Error(e instanceof HttpError && e.status === 404 ? `merge request !${number} not found in ${repo.path}` : `could not read merge request !${number}: ${(e as any)?.message ?? e}`); }
+    const u = this.newSess(root.id, root.dir);
+    u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
+    await this.detect(u);
+    if (!u.cr) throw new Error(`merge request !${cr.number} could not be watched (${u.detail ?? u.status})`);
+    root.extras.push(u);
+    if (this.d.autoStart) { if (u.enabled) this.schedule(u, 0); else this.ensureView(u); }
+    return u;
   }
 
   // ---------- detection ----------
@@ -125,10 +193,11 @@ export class Controller {
     }
     s.res = res; s.branchKey = res.branchKey;
     try {
-      const cr = s.pinned ? await res.provider.getChangeRequest(res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
+      const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
-      const first = s.mrKey !== res.mrKey(cr.number);
-      s.cr = cr; s.mrKey = res.mrKey(cr.number);
+      const key = s.pinnedRepo && s.pinnedRepo.path !== res.repo.path ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
+      const first = s.mrKey !== key;
+      s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
       if (this.d.lock && s.enabled && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
@@ -153,7 +222,7 @@ export class Controller {
       if (!s.enabled) { await this.viewTick(s); return; }
       s.ticks++;
       // The user may have switched branches: re-resolve now and then and follow the new branch (and its remembered toggle).
-      if (s.cr && s.res && s.ticks % 6 === 0) await this.followBranch(s);
+      if (s.cr && s.res && s.ticks % 6 === 0 && !s.owner) await this.followBranch(s);
       if (!s.cr || !s.res || s.status === "other-instance" || s.status === "unmapped" || s.status === "no-git" || s.status === "not-authenticated") await this.detect(s);
       if (!s.cr || !s.res || !s.mrKey) return;
       if (this.d.lock && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
@@ -191,10 +260,11 @@ export class Controller {
     if (!res.ok || res.branchKey === s.branchKey) return;
     this.d.host.log("info", `branch changed: ${s.branchKey} -> ${res.branchKey}`);
     if (s.mrKey) this.d.lock?.release(s.mrKey);
-    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined;
+    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined; s.jobs = undefined; s.jobsKey = undefined; s.cid = undefined;
     const want = this.d.persist.getToggle(s.id, res.branchKey);
     if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
+    for (const x of s.extras) { x.enabled = s.enabled; x.status = s.enabled ? "watching" : "off"; }
     await this.detect(s);
   }
   /** Poll for display only: no events are queued or delivered, and nothing is written to the persisted MR state. */
@@ -212,16 +282,21 @@ export class Controller {
   /** CI indicator state (of the MR's pipeline, not of one commit) and diff stats. Extra API calls happen only while a pipeline is active, or when the head commit changed. */
   private async refreshView(s: Sess, cr: ChangeRequest, head: Pipeline | undefined) {
     const p = s.res!.provider;
+    // Jobs are read while the pipeline is active, and once more whenever its status changes, so the popover can list the failed ones and count the rest.
     let jobs: Job[] | undefined;
-    if (head && (head.status === "running" || head.status === "pending")) {
-      try { jobs = await p.listJobs(cr.repo, head.id); } catch (e) { this.d.host.log("debug", `job list for view failed: ${e}`); }
-    }
+    const key = head ? `${head.id}:${head.status}` : undefined;
+    if (head && (head.status === "running" || head.status === "pending" || s.jobsKey !== key)) {
+      try { jobs = await p.listJobs(cr.repo, head.id); s.jobs = jobs; s.jobsKey = key; } catch (e) { this.d.host.log("debug", `job list for view failed: ${e}`); jobs = s.jobsKey?.startsWith(`${head.id}:`) ? s.jobs : undefined; }
+    } else jobs = head ? s.jobs : undefined;
+    if (!head) { s.jobs = undefined; s.jobsKey = undefined; }
     s.ci = deriveCi(head, jobs, this.d.now!());
+    s.cid = ciDetail(head, jobs);
     if (p.diffStats && s.stats?.sha !== cr.headSha) {
       try { const st = await p.diffStats(cr.repo, cr.number); if (st) s.stats = { sha: cr.headSha, ...st }; } catch (e) { this.d.host.log("debug", `diff stats failed: ${e}`); }
     }
   }
   private emit(s: Sess) {
+    s = this.root(s);
     if (!this.d.onChange) return;
     const sum = this.summarize(s); const key = JSON.stringify(sum);
     if (key === s.lastEmit) return;
@@ -233,7 +308,7 @@ export class Controller {
       // Only a 401 means the credential is bad. Tell the user once, on the transition, and back off while it stays that way.
       const was = s.status;
       s.status = "auth-expired"; s.errors++; s.retryAfter = undefined; s.detail = undefined;
-      if (was !== "auth-expired") this.d.host.notify(s.id, "error", "GitLab authentication expired. Run /autofix login.");
+      if (was !== "auth-expired" && !s.owner) this.d.host.notify(s.id, "error", "GitLab authentication expired. Run /autofix login.");
       this.emit(s);
       return;
     }
@@ -250,15 +325,16 @@ export class Controller {
     // In "needs you" only the failure that hit the cap is held back: a pass, a different failure, threads and conflicts still flow.
     // A thread a human resolved while the event waited must not be delivered: re-check right before sending.
     const resolvedThreads = new Set<string>();
-    if (s.idle && !s.working && s.queue.hasThreadEvents()) {
+    if (this.free(s) && s.queue.hasThreadEvents()) {
       try { for (const t of await s.res!.provider.listThreads(s.cr.repo, s.cr.number)) if (t.resolved) resolvedThreads.add(t.id); }
       catch (e) { this.d.host.log("warn", `thread re-check failed: ${e}`); }
     }
     const cur = { headSha: s.cr.headSha, pipelineId: s.pipelineId, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
-    const batch = s.queue.take(s.idle && !s.working, cur);
+    const batch = s.queue.take(this.free(s), cur);
     if (!batch) return;
     // Merged or closed: switch off and tell the user; nothing goes to the agent.
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
+    if (done && s.owner) { this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "warning", (done as any).text); this.emit(s); return; } // an added MR ended: stop watching it, the session keeps going
     if (done) { this.persistMr(s); this.disable(s.id, (done as any).text); this.d.host.notify(s.id, "warning", (done as any).text); return; }
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;
@@ -279,7 +355,7 @@ export class Controller {
     if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
     if (!toSend.length) return;
-    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines! });
+    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: s.cr.number } : undefined });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }
     catch (e) {
@@ -300,36 +376,47 @@ export class Controller {
     const s = this.sess(id);
     return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
   }
+  private entry(u: Sess): MrEntry | undefined {
+    const cr = u.cr; if (!cr) return undefined;
+    return { mr: { number: cr.number, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+  }
   private summarize(s: Sess): Summary {
-    const cr = s.cr;
+    const own = this.entry(s);
+    const mrs = this.units(s).map((u) => this.entry(u)).filter((e): e is MrEntry => !!e);
     return {
       enabled: s.enabled, status: s.status, detail: s.detail,
-      mr: cr ? { number: cr.number, title: cr.title, url: cr.url, state: cr.state, additions: s.stats?.additions, deletions: s.stats?.deletions } : undefined,
-      ci: s.ci?.state ?? "unknown", ciLabel: s.ci?.label ?? "no pipeline",
+      mr: own?.mr, ci: own?.ci ?? "unknown", ciLabel: own?.ciLabel ?? "no pipeline", ciDetail: own?.ciDetail,
+      ...(s.extras.length ? { mrs } : {}),
     };
   }
   /** What the sidebar shows. Calling it marks the session as viewed, which keeps display-only polling alive while autofix is off. */
   view(id: string): Summary {
-    const s = this.sess(id);
-    const first = s.viewedAt === undefined || !this.viewing(s);
-    s.viewedAt = this.d.now!();
-    // A UI asking means someone is looking: refresh now when the data is older than 10 s (or never fetched).
-    if (this.d.autoStart && (first || this.d.now!() - (s.lastPollOk ?? 0) > 10_000)) { if (s.enabled) { if (!s.polling) void this.tick(s); } else this.schedule(s, 0); }
-    return this.summarize(s);
+    const root = this.sess(id);
+    for (const s of this.units(root)) {
+      const first = s.viewedAt === undefined || !this.viewing(s);
+      s.viewedAt = this.d.now!();
+      // A UI asking means someone is looking: refresh now when the data is older than 10 s (or never fetched).
+      if (this.d.autoStart && (first || this.d.now!() - (s.lastPollOk ?? 0) > 10_000)) { if (s.enabled) { if (!s.polling) void this.tick(s); } else this.schedule(s, 0); }
+    }
+    return this.summarize(root);
   }
-  private tool(id: string) {
-    const s = this.sess(id);
-    if (!s.enabled) throw new Error("autofix is off for this session. Ask the user to run /autofix on.");
+  /** `mr` picks one of the merge requests added to the session; without it the branch's own. */
+  private tool(id: string, mr?: number) {
+    const root = this.sess(id);
+    if (!root.enabled) throw new Error("autofix is off for this session. Ask the user to run /autofix on.");
+    const s = mr === undefined || root.cr?.number === mr ? root : root.extras.find((x) => x.cr?.number === mr);
+    if (!s) throw new Error(`MR !${mr} is not watched in this session. Add it with autofix_add_mr first.`);
     if (!s.cr || !s.res) throw new Error("no merge request is being watched for this branch.");
-    return { s, p: s.res.provider, cr: s.cr };
+    return { s, p: s.res.provider, cr: s.cr, root };
   }
-  async mrStatus(id: string) {
-    const { p, cr } = this.tool(id);
+  async mrStatus(id: string, mr?: number) {
+    const { p, cr, root } = this.tool(id, mr);
     const [pipes, threads] = await Promise.all([p.listPipelines(cr.repo, cr.number), p.listThreads(cr.repo, cr.number)]);
-    return { mr: { number: cr.number, title: cr.title, url: cr.url, state: cr.state, head: cr.headSha, conflicts: cr.hasConflicts }, pipelines: pipes.slice(0, 5), unresolvedThreads: threads.filter((t) => t.resolvable && !t.resolved).map((t) => ({ id: t.id, file: t.file, line: t.line, last: t.notes[t.notes.length - 1]?.body.slice(0, 300) })) };
+    const others = root.extras.filter((x) => x.cr && x.cr.number !== cr.number).map((x) => ({ number: x.cr!.number, title: x.cr!.title, url: x.cr!.url, state: x.cr!.state }));
+    return { mr: { number: cr.number, title: cr.title, url: cr.url, state: cr.state, head: cr.headSha, conflicts: cr.hasConflicts }, pipelines: pipes.slice(0, 5), unresolvedThreads: threads.filter((t) => t.resolvable && !t.resolved).map((t) => ({ id: t.id, file: t.file, line: t.line, last: t.notes[t.notes.length - 1]?.body.slice(0, 300) })), ...(others.length ? { otherMergeRequests: others } : {}) };
   }
-  async jobLog(id: string, jobId: number, lines: number) { const { p, cr } = this.tool(id); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
-  async reply(id: string, threadId: string, body: string) { const { p, cr } = this.tool(id); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }
-  async resolveThread(id: string, threadId: string) { const { p, cr } = this.tool(id); await p.resolveThread(cr.repo, cr.number, threadId); }
-  async comment(id: string, body: string) { const { p, cr } = this.tool(id); await p.postComment(cr.repo, cr.number, withMarker(body)); }
+  async jobLog(id: string, jobId: number, lines: number, mr?: number) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
+  async reply(id: string, threadId: string, body: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }
+  async resolveThread(id: string, threadId: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.resolveThread(cr.repo, cr.number, threadId); }
+  async comment(id: string, body: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.postComment(cr.repo, cr.number, withMarker(body)); }
 }

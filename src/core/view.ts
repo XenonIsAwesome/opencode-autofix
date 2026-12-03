@@ -8,9 +8,22 @@ export interface MrView {
   number: number; title: string; url: string; state: "open" | "merged" | "closed";
   additions?: number; deletions?: number;
 }
+/** One job of the MR's pipeline, as the CI popover lists it. */
+export interface CiJob { name: string; url: string }
+/** What the CI popover (desktop) and panel (TUI) show: the failed jobs, a count per bucket and the pipeline address. */
+export interface CiDetail {
+  pipelineUrl?: string;
+  failed: CiJob[];
+  counts: { inProgress: number; passed: number; skipped: number; failed: number; allowedToFail: number };
+}
+/** One watched merge request with its CI. A session shows one entry per merge request (the branch's own, then the ones the agent added). */
+export interface MrEntry { mr: MrView; ci: CiState; ciLabel: string; ciDetail?: CiDetail }
 export interface Summary {
   enabled: boolean; status: string; detail?: string;
-  mr?: MrView; ci: CiState; ciLabel: string;
+  /** The branch's merge request (the first entry of `mrs`); kept so a UI that only knows one MR keeps working. */
+  mr?: MrView; ci: CiState; ciLabel: string; ciDetail?: CiDetail;
+  /** Every merge request of the session, the branch's own first. Absent from an older plugin version. */
+  mrs?: MrEntry[];
 }
 
 /** A merged-results pipeline runs on the MR's merge ref, i.e. on a commit that is not the branch head. */
@@ -56,4 +69,24 @@ export function deriveCi(pipeline: Pipeline | undefined, jobs: Job[] | undefined
     return { state: "running", label: pipeline.status === "pending" ? "pipeline pending" : "pipeline running" };
   }
   return { state: "unknown", label: `pipeline ${pipeline.status}` };
+}
+
+const IN_PROGRESS = new Set(["running", "pending", "created", "preparing", "waiting_for_resource", "waiting_for_callback", "scheduled"]);
+const SKIPPED = new Set(["skipped", "canceled", "canceling", "manual"]);
+
+/**
+ * Buckets of the pipeline's jobs for the CI popover. A failed job with allow_failure on does not fail the pipeline,
+ * so it counts apart (`allowedToFail`) and is not listed as failed.
+ */
+export function ciDetail(pipeline: Pipeline | undefined, jobs: Job[] | undefined): CiDetail | undefined {
+  if (!pipeline) return undefined;
+  const counts = { inProgress: 0, passed: 0, skipped: 0, failed: 0, allowedToFail: 0 };
+  const failed: CiJob[] = [];
+  for (const j of jobs ?? []) {
+    if (j.status === "failed") { if (j.allowFailure) counts.allowedToFail++; else { counts.failed++; failed.push({ name: j.name, url: j.url }); } }
+    else if (j.status === "success") counts.passed++;
+    else if (IN_PROGRESS.has(j.status)) counts.inProgress++;
+    else if (SKIPPED.has(j.status)) counts.skipped++;
+  }
+  return { pipelineUrl: pipeline.url || undefined, failed, counts };
 }

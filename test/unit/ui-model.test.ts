@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ciLook, COLORS, mrIcon } from "../../src/ui/model";
+import { ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon } from "../../src/ui/model";
 
 describe("sidebar presentation rules", () => {
   test("MR icon color: open green, merged purple, closed red, and the shapes differ", () => {
@@ -15,5 +15,24 @@ describe("sidebar presentation rules", () => {
     expect(ciLook("running-failing")).toEqual({ color: COLORS.red, hollow: false, breathing: true });
     expect(ciLook("failed")).toEqual({ color: COLORS.red, hollow: false, breathing: false });
     expect(ciLook("passed")).toEqual({ color: COLORS.green, hollow: false, breathing: false });
+  });
+});
+
+describe("checks panel content", () => {
+  const counts = { inProgress: 14, passed: 3, skipped: 2, failed: 0, allowedToFail: 0 };
+  test("failures: the failed jobs are listed and one summary line follows", () => {
+    const p = ciPanel({ pipelineUrl: "p", failed: [{ name: "build", url: "j" }], counts: { ...counts, failed: 1 } });
+    expect(p.failed).toEqual([{ name: "build", url: "j" }]); expect(p.rows).toEqual([]); expect(p.summary).toBe("14 in progress, 3 passed, 2 skipped"); expect(p.pipelineUrl).toBe("p");
+  });
+  test("no failures: one row per non-empty bucket, no summary line", () => {
+    const p = ciPanel({ failed: [], counts: { inProgress: 2, passed: 2, skipped: 0, failed: 0, allowedToFail: 0 } });
+    expect(p.rows.map((r) => `${r.label} ${r.count}`)).toEqual(["In progress 2", "Passed 2"]); expect(p.summary).toBe("");
+  });
+  test("no detail", () => { expect(ciPanel(undefined).failed).toEqual([]); expect(ciSummaryText(undefined)).toBe(""); });
+  test("entriesOf: mrs of the session, else the single mr of an older plugin", () => {
+    const mr = { number: 1, title: "t", url: "u", state: "open" as const };
+    expect(entriesOf(undefined)).toEqual([]);
+    expect(entriesOf({ enabled: false, status: "off", ci: "passed", ciLabel: "x", mr })[0]!.mr).toBe(mr);
+    expect(entriesOf({ enabled: false, status: "off", ci: "passed", ciLabel: "x", mr, mrs: [{ mr, ci: "failed", ciLabel: "y" }, { mr: { ...mr, number: 2 }, ci: "passed", ciLabel: "z" }] })).toHaveLength(2);
   });
 });

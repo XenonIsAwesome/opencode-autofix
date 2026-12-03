@@ -293,4 +293,89 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
     expect(c.report("s1").enabled).toBe(false);
     expect(c.report("s1").mr).toBeUndefined();
   });
+
+  describe("several merge requests in one session", () => {
+    /** The branch's MR is 56; the agent adds 99. Pipelines and MRs are per number. */
+    function two(over: Partial<Deps> = {}) {
+      const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }];
+      w.other = { number: 99, title: "other", url: "http://mr/99", sourceBranch: "other", headSha: "o1", updatedAt: "ou1" };
+      w.otherPipes = [{ id: 5, sha: "o1", status: "failed", url: "http://p/5" }];
+      w.otherJobs = [{ id: 51, name: "build", stage: "build", url: "http://j/51", allowFailure: false, status: "failed" }, { id: 52, name: "lint", stage: "test", url: "j52", allowFailure: false, status: "success" }];
+      w.calls = [] as string[];
+      const p = w.provider as any;
+      p.getChangeRequest = async (_r: any, n: number) => (n === 99 ? { ...w.cr, ...w.other } : { ...w.cr });
+      p.listPipelines = async (_r: any, n: number) => (n === 99 ? w.otherPipes : w.pipes);
+      p.listJobs = async (_r: any, id: number) => (id === 5 ? w.otherJobs : w.jobs);
+      p.postComment = async (_r: any, n: number, b: string) => { w.calls.push(`comment:${n}:${b}`); };
+      return { w, ...make(w, over) };
+    }
+    test("an added MR is shown next to the branch's, and its failure reaches the agent with the tool hint", async () => {
+      const { w, c, delivered } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      const r = await c.track("s1", "99");
+      expect(r.number).toBe(99);
+      await (c as any).tick((c as any).s.get("s1").extras[0]);
+      const v = c.view("s1");
+      expect(v.mr?.number).toBe(56); expect(v.mrs?.map((e) => e.mr.number)).toEqual([56, 99]);
+      expect(v.mrs![1]!.ci).toBe("failed");
+      expect(v.mrs![1]!.ciDetail?.failed).toEqual([{ name: "build", url: "http://j/51" }]); expect(v.mrs![1]!.ciDetail?.pipelineUrl).toBe("http://p/5");
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]!.text).toContain("MR !99"); expect(delivered[0]!.text).toContain("mr: 99");
+      await c.comment("s1", "done", 99); await c.comment("s1", "mine");
+      expect(w.calls.map((x: string) => x.split(":").slice(0, 2).join(":"))).toEqual(["comment:99", "comment:56"]);
+    });
+    test("the agent is told what it did wrong: unknown MR, duplicates and addresses it cannot resolve", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      await expect(c.comment("s1", "x", 77)).rejects.toThrow("autofix_add_mr");
+      await expect(c.track("s1", "56")).rejects.toThrow("already watched");
+      await expect(c.track("s1", "https://example.test/g/p/-/merge_requests/3")).rejects.toThrow("not a merge request number");
+      await c.track("s1", "!99"); await expect(c.track("s1", "99")).rejects.toThrow("already watched");
+    });
+    test("an address is resolved by the forge", async () => {
+      const { w, c } = two();
+      (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);
+      c.attach("s1", "/x"); await c.enable("s1");
+      expect((await c.track("s1", "http://mr/99")).number).toBe(99);
+    });
+    test("untrack stops watching it; an MR that ended stops being watched but the session keeps going", async () => {
+      const { w, c, notes } = two();
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      w.other.state = "merged"; w.other.updatedAt = "ou2";
+      await (c as any).tick((c as any).s.get("s1").extras[0]);
+      expect(c.report("s1").enabled).toBe(true);
+      expect(notes.some((n) => n.includes("merged"))).toBe(true);
+      expect(c.view("s1").mrs?.find((e) => e.mr.number === 99)?.mr.state).toBe("merged"); // still listed
+      c.untrack("s1", 99);
+      expect(c.view("s1").mrs).toBeUndefined();
+      expect(() => c.untrack("s1", 99)).toThrow("not one of");
+    });
+    test("added MRs survive a restart and are switched on and off with the session", async () => {
+      const saved: any = {};
+      const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } };
+      const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
+      first.c.attach("s1", "/x"); await first.c.track("s1", 99);
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
+      second.c.attach("s1", "/x"); await second.c.restore("s1");
+      second.c.view("s1"); await (second.c as any).tick((second.c as any).s.get("s1"));
+      expect(second.c.view("s1").mrs?.map((e) => e.mr.number)).toEqual([56, 99]);
+      await second.c.enable("s1"); second.c.disable("s1");
+      expect(second.c.view("s1").mrs).toHaveLength(2);
+    });
+    test("an MR added while autofix is off is shown (view only) and delivers nothing", async () => {
+      const { c, delivered } = two();
+      c.attach("s1", "/x"); await c.track("s1", 99); c.view("s1");
+      for (const u of [(c as any).s.get("s1"), (c as any).s.get("s1").extras[0]]) await (c as any).tick(u);
+      expect(c.view("s1").mrs![1]!.ci).toBe("failed"); expect(delivered).toHaveLength(0);
+    });
+  });
+  test("CI details of the MR's pipeline: failed jobs by name, counts, and the pipeline address", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "http://p/1" }];
+    w.jobs = [{ id: 11, name: "e2e (2.0.0)", stage: "test", url: "http://j/11", allowFailure: false, status: "failed" }, { id: 12, name: "unit", stage: "test", url: "j", allowFailure: false, status: "success" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1"));
+    const d = c.view("s1").ciDetail!;
+    expect(d.failed).toEqual([{ name: "e2e (2.0.0)", url: "http://j/11" }]); expect(d.counts.passed).toBe(1); expect(d.pipelineUrl).toBe("http://p/1");
+  });
 });

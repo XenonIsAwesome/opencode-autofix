@@ -131,11 +131,14 @@ export function createPlugin() {
         execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: redact(typeof r === "string" ? r : JSON.stringify(r, null, 2)) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
       });
       ctx.tool.transform((editor: any) => {
-        editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({}), (s) => controller.mrStatus(s)));
-        editor.add(tool("autofix_job_log", "More lines of a CI job log than the autofix message contained.", J({ jobId: { type: "number" }, lines: { type: "number" } }, ["jobId"]), (s, a) => controller.jobLog(s, a.jobId, a.lines ?? 500)));
-        editor.add(tool("autofix_reply", "Reply in a merge request thread.", J({ threadId: { type: "string" }, body: { type: "string" } }, ["threadId", "body"]), async (s, a) => { await controller.reply(s, a.threadId, a.body); return "replied"; }));
-        editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" } }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId); return "resolved"; }));
-        editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" } }, ["body"]), async (s, a) => { await controller.comment(s, a.body); return "posted"; }));
+        const MR = { mr: { type: "number", description: "A merge request added with autofix_add_mr. Omit for the branch's own." } };
+        editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({ ...MR }), (s, a) => controller.mrStatus(s, a.mr)));
+        editor.add(tool("autofix_job_log", "More lines of a CI job log than the autofix message contained.", J({ jobId: { type: "number" }, lines: { type: "number" }, ...MR }, ["jobId"]), (s, a) => controller.jobLog(s, a.jobId, a.lines ?? 500, a.mr)));
+        editor.add(tool("autofix_reply", "Reply in a merge request thread.", J({ threadId: { type: "string" }, body: { type: "string" }, ...MR }, ["threadId", "body"]), async (s, a) => { await controller.reply(s, a.threadId, a.body, a.mr); return "replied"; }));
+        editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" }, ...MR }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId, a.mr); return "resolved"; }));
+        editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" }, ...MR }, ["body"]), async (s, a) => { await controller.comment(s, a.body, a.mr); return "posted"; }));
+        editor.add(tool("autofix_add_mr", "Also watch another merge request in this conversation (CI failures and review comments of it reach you like those of the branch's merge request). It shows in the user's merge request panel. Pass its number in this project, or its web address.", J({ mr: { type: "string", description: "Number (12 or !12) or the web address of the merge request." } }, ["mr"]), async (s, a) => { const r = await controller.track(s, a.mr); return `now watching MR !${r.number} (${r.state}): ${r.title}\n${r.url}\nPass mr: ${r.number} to the other autofix_* tools to act on it.`; }));
+        editor.add(tool("autofix_remove_mr", "Stop watching a merge request added with autofix_add_mr.", J({ mr: { type: "number" } }, ["mr"]), async (s, a) => { controller.untrack(s, a.mr); return `no longer watching MR !${a.mr}`; }));
       });
 
       // Sidebar channel (TUI and desktop UI plugins call these). Optional: a host without `ctx.rpc` just has no sidebar.
