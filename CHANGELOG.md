@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `/autofix add <iid|address>` and `/autofix remove <iid>` add or drop another merge request in the session, the same as the agent tools; `/autofix status` lists them.
 - The CI indicator shows a check icon when the pipeline passed and a cross icon when it failed (a dot while running, stuck or unknown; ✓ and ✗ in the TUI). The checks panel uses the same colors: in progress is blue and breathing, passed green with the check icon, failed red with the cross icon, skipped hollow gray, allowed to fail hollow yellow.
 - CI indicator details: click the CI circle (desktop: a "Checks" popover, TUI: a panel like the one the dots open) to see the failed jobs by name (click one to open it), the counts of the other jobs, and a button to the pipeline. The title of the merge request is a link to it (desktop and TUI). Desktop: right click anywhere on the merge request panel opens the context menu.
 - Several merge requests per session: the agent can add merge requests to the conversation with `autofix_add_mr` (number or address) and drop them with `autofix_remove_mr`. Each is shown in the panel and watched like the branch's own (CI failures, review threads, conflicts reach the agent); the other `autofix_*` tools take an optional `mr` to act on one. They survive a restart.

@@ -77,7 +77,7 @@ export function createPlugin() {
       const fmt = (id: string) => {
         const r = controller.report(id);
         const ago = r.lastPollOk ? `${Math.round((Date.now() - r.lastPollOk) / 1000)}s ago` : "never";
-        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.host ? `host: ${r.host}` : "", r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...degraded.map((d) => `degraded: ${d}`), ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
+        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.host ? `host: ${r.host}` : "", r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", ...r.added.map((m) => `also watching MR !${m.number} ${m.title} ${m.url}`), `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...degraded.map((d) => `degraded: ${d}`), ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
       };
 
       const run = async (sessionID: string, args: string) => {
@@ -91,6 +91,19 @@ export function createPlugin() {
           case "poll": await controller.pollNow(sessionID); break;
           case "resume": controller.resume(sessionID); break;
           case "mr": { const n = Number(rest[0]); if (Number.isInteger(n) && n > 0) await controller.pin(sessionID, n); else await say(sessionID, "usage: /autofix mr <iid>", "autofix usage"); break; }
+          case "add": {
+            if (!rest[0]) { await say(sessionID, "usage: /autofix add <iid|merge request address>", "autofix usage"); return; }
+            const r = await controller.track(sessionID, rest[0]); // the same call as the autofix_add_mr tool
+            await say(sessionID, `Now also watching MR !${r.number} (${r.state}): ${r.title}\n${r.url}`, "autofix add");
+            break;
+          }
+          case "remove": {
+            const n = Number((rest[0] ?? "").replace("!", ""));
+            if (!Number.isInteger(n) || n <= 0) { await say(sessionID, "usage: /autofix remove <iid>", "autofix usage"); return; }
+            controller.untrack(sessionID, n);
+            await say(sessionID, `No longer watching MR !${n}.`, "autofix remove");
+            break;
+          }
           case "login": case "logout": case "auth": {
             const sub = cmd === "auth" ? "status" : cmd;
             let host = rest.find((a) => !a.startsWith("--") && a !== "status");
@@ -113,13 +126,13 @@ export function createPlugin() {
             await say(sessionID, [`To authenticate with ${host} (a token is never typed into the chat):`, `1. Easiest: run \`opencode-autofix login ${host}\` in a terminal (or \`bun <path>/opencode-autofix.js login ${host}\`) and paste a personal access token with scope api.`, "2. Or set OPENCODE_AUTOFIX_GITLAB_TOKEN (or GITLAB_TOKEN) before starting opencode.", "3. Or run `glab auth login --hostname " + host + "`.", `OAuth: register a public application on ${host} (scope api) and set hosts.${host}.oauthClientId, then run /autofix login again. See docs/AUTH.md.`].join("\n"), "autofix login");
             return;
           }
-          default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]", "autofix usage"); return;
+          default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|add <iid|address>|remove <iid>|login|logout|auth status]", "autofix usage"); return;
         }
         await say(sessionID, fmt(sessionID), "autofix status");
       };
 
       ctx.command.transform((editor: any) => editor.add({
-        name: "autofix", description: "Watch this branch's GitLab MR and fix CI failures and review comments (/autofix on|off|status|poll|resume|mr <iid>)",
+        name: "autofix", description: "Watch this branch's GitLab MR and fix CI failures and review comments (/autofix on|off|status|poll|resume|mr <iid>|add <iid|address>|remove <iid>)",
         execute: async (input: any) => { try { await run(String(input.sessionID), textOf(input.prompt).replace(/^\/?autofix\s*/, "")); } catch (e: any) { write("error", `command failed: ${e?.stack ?? e}`); await say(String(input.sessionID), `autofix error: ${redact(String(e?.message ?? e))}`, "autofix error"); } },
       }));
 

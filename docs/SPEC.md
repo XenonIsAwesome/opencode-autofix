@@ -260,6 +260,7 @@ Option 3 must always work, on every supported version, because it is the floor. 
 | `/autofix status` | Full status: MR, pipeline, state, last poll, attempts |
 | `/autofix login [host]`, `/autofix logout [host]`, `/autofix auth status` | Authentication (section 6) |
 | `/autofix mr <iid>` | Pin a different MR for this branch |
+| `/autofix add <iid\|address>`, `/autofix remove <iid>` | Also watch another MR in this session (the same as the agent tool `autofix_add_mr`), or stop watching it |
 | `/autofix resume` | Reset the attempt counter after "needs you" |
 | `/autofix poll` | Poll now |
 

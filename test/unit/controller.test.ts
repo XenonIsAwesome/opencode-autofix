@@ -332,6 +332,11 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       await expect(c.track("s1", "https://example.test/g/p/-/merge_requests/3")).rejects.toThrow("not a merge request number");
       await c.track("s1", "!99"); await expect(c.track("s1", "99")).rejects.toThrow("already watched");
     });
+    test("report lists the added MRs (shown by /autofix status)", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.track("s1", 99);
+      expect(c.report("s1").added).toEqual([{ number: 99, title: "other", url: "http://mr/99" }]);
+    });
     test("an address is resolved by the forge", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);

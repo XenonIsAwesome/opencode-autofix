@@ -29,7 +29,7 @@ A "Merge request" section shows the MR of the current branch: state icon (open g
 
 ## Commands
 
-`/autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]`
+`/autofix [on|off|status|poll|resume|mr <iid>|add <iid|address>|remove <iid>|login|logout|auth status]`
 
 ## What the agent can do
 
