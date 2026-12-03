@@ -68,9 +68,13 @@ const conflict: AutofixEvent = { kind: "conflict", id: "conflict:b", headSha: "b
 
 describe("events (spec 7, 8)", () => {
   test("order and stale dropping", () => {
-    const out = coalesce([thread("1"), failed(1, "a"), failed(2, "b"), conflict, thread("2")], { ...state, resolvedThreads: new Set(["2"]) });
+    const out = coalesce([thread("1"), failed(1, "a"), failed(2, "b"), conflict, thread("2")], { ...state, pipelineId: 2, resolvedThreads: new Set(["2"]) }); // pipeline 2 is the MR's current one
     expect(out.map((e) => e.kind)).toEqual(["conflict", "pipeline-failed", "thread"]);
     expect((out[1] as any).pipelineId).toBe(2);
+  });
+  test("a failure of a pipeline the MR has moved past is dropped, whatever commit it ran on", () => {
+    expect(coalesce([failed(1, "merge-commit")], { ...state, pipelineId: 2 })).toEqual([]);
+    expect(coalesce([failed(2, "merge-commit")], { ...state, pipelineId: 2 }).map((e) => e.kind)).toEqual(["pipeline-failed"]);
   });
   test("failure followed by pass is dropped", () => {
     expect(coalesce([failed(2, "b")], { ...state, latestPipelinePassedForHead: true })).toEqual([]);

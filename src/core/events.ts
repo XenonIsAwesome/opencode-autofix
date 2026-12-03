@@ -15,7 +15,7 @@ export const eventIds = {
 
 const ORDER: Record<AutofixEvent["kind"], number> = { conflict: 0, "pipeline-failed": 1, thread: 2, "pipeline-passed": 3, notice: 3 };
 
-export interface CurrentState { headSha: string; resolvedThreads: Set<string>; latestPipelinePassedForHead: boolean }
+export interface CurrentState { headSha: string; /** id of the MR's current pipeline */ pipelineId?: number; resolvedThreads: Set<string>; latestPipelinePassedForHead: boolean }
 
 /** Drop events that went stale while waiting, then order: conflict, failed pipeline, threads, notices. De-duplicates by id. */
 export function coalesce(pending: AutofixEvent[], now: CurrentState): AutofixEvent[] {
@@ -23,7 +23,8 @@ export function coalesce(pending: AutofixEvent[], now: CurrentState): AutofixEve
   const live = pending.filter((e) => {
     if (seen.has(e.id)) return false;
     seen.add(e.id);
-    if (e.kind === "pipeline-failed" && (e.sha !== now.headSha || now.latestPipelinePassedForHead)) return false;
+    // A failure is stale once the MR has a newer pipeline (a new commit starts one) or its current pipeline passed.
+    if (e.kind === "pipeline-failed" && ((now.pipelineId !== undefined && e.pipelineId !== now.pipelineId) || now.latestPipelinePassedForHead)) return false;
     if (e.kind === "conflict" && e.headSha !== now.headSha) return false;
     if (e.kind === "thread" && now.resolvedThreads.has(e.threadId)) return false;
     return true;

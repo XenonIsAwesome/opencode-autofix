@@ -14,8 +14,9 @@ describe("buildEvents (spec 3)", () => {
     const e = buildEvents(snap({ headPipeline: { id: 9, sha: "bbbbbbb", status: "failed", url: "p" }, failedJobs: [job()] }), none, prev);
     expect(e.map((x) => x.id)).toEqual(["pipeline:9:failed"]);
   });
-  test("pipeline of an older commit is ignored", () => {
-    expect(buildEvents(snap({ headPipeline: { id: 8, sha: "aaaaaaa", status: "failed", url: "p" }, failedJobs: [job()] }), none, prev)).toEqual([]);
+  test("the MR's pipeline counts even when it ran on another commit (merge-request / merged-results pipelines)", () => {
+    const e = buildEvents(snap({ headPipeline: { id: 8, sha: "merge-commit", status: "failed", url: "p" }, failedJobs: [job()] }), none, prev);
+    expect(e.map((x) => x.id)).toEqual(["pipeline:8:failed"]);
   });
   test("allow_failure jobs alone do not trigger a fix", () => {
     expect(buildEvents(snap({ headPipeline: { id: 9, sha: "bbbbbbb", status: "failed", url: "p" }, failedJobs: [job({ allowFailure: true })] }), none, prev)).toEqual([]);

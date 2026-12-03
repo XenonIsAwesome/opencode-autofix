@@ -42,7 +42,7 @@ interface Sess {
   res?: Extract<Resolved, { ok: true }>; cr?: ChangeRequest; pinned?: number;
   queue: EventQueue; counter: AttemptCounter; idle: boolean; working: boolean;
   lastGate?: string; ticks: number; errors: number; retryAfter?: number;
-  lastPollOk?: number; pipelineStatus?: string; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
+  lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -155,9 +155,10 @@ export class Controller {
       const cr = await provider.getChangeRequest(s.cr.repo, s.cr.number);
       s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
       const pipes = await provider.listPipelines(cr.repo, cr.number);
-      const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
-      s.pipelineStatus = head?.status;
-      await this.refreshView(s, cr, mrPipeline(pipes, cr.headPipelineId));
+      // One notion of "the pipeline" for the indicator and the agent alike: the pipeline of the MR (see mrPipeline).
+      const head = mrPipeline(pipes, cr.headPipelineId);
+      s.pipelineStatus = head?.status; s.pipelineId = head?.id;
+      await this.refreshView(s, cr, head);
       // Cheap gate: skip the heavy calls when nothing visible changed. Discussions are re-read every 5th tick regardless,
       // because `updated_at` after new notes is not verified on every GitLab version.
       const gate = `${cr.headSha}|${head?.id}:${head?.status}|${cr.updatedAt}|${cr.hasConflicts}|${cr.state}`;
@@ -184,7 +185,7 @@ export class Controller {
     if (!res.ok || res.branchKey === s.branchKey) return;
     this.d.host.log("info", `branch changed: ${s.branchKey} -> ${res.branchKey}`);
     if (s.mrKey) this.d.lock?.release(s.mrKey);
-    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.lastGate = undefined;
+    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined;
     const want = this.d.persist.getToggle(s.id, res.branchKey);
     if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
@@ -198,9 +199,9 @@ export class Controller {
     const cr = await provider.getChangeRequest(s.cr.repo, s.cr.number);
     s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
     const pipes = await provider.listPipelines(cr.repo, cr.number);
-    const head = pipes.filter((p) => p.sha === cr.headSha).sort((a, b) => b.id - a.id)[0];
-    s.pipelineStatus = head?.status;
-    await this.refreshView(s, cr, mrPipeline(pipes, cr.headPipelineId));
+    const head = mrPipeline(pipes, cr.headPipelineId);
+    s.pipelineStatus = head?.status; s.pipelineId = head?.id;
+    await this.refreshView(s, cr, head);
   }
   /** CI indicator state (of the MR's pipeline, not of one commit) and diff stats. Extra API calls happen only while a pipeline is active, or when the head commit changed. */
   private async refreshView(s: Sess, cr: ChangeRequest, head: Pipeline | undefined) {
@@ -237,7 +238,7 @@ export class Controller {
       try { for (const t of await s.res!.provider.listThreads(s.cr.repo, s.cr.number)) if (t.resolved) resolvedThreads.add(t.id); }
       catch (e) { this.d.host.log("warn", `thread re-check failed: ${e}`); }
     }
-    const cur = { headSha: s.cr.headSha, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
+    const cur = { headSha: s.cr.headSha, pipelineId: s.pipelineId, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
     const batch = s.queue.take(s.idle && !s.working, cur);
     if (!batch) return;
     // Merged or closed: switch off and tell the user; nothing goes to the agent.

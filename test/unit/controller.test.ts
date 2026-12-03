@@ -175,6 +175,14 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     await (c as any).tick((c as any).s.get("s1"));
     expect(c.view("s1").ci).toBe("failed");
   });
+  test("the agent is handed the failure of the MR's pipeline even when it ran on another commit", async () => {
+    const w = world(); w.pipes = [{ id: 7, sha: "merge-commit", status: "failed", url: "p7" }]; // head commit is h1: no pipeline matches it
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("failed");
+    expect(c.view("s1").ci).toBe("failed"); // the sidebar and the agent agree
+  });
   test("merged state is kept after autofix switches itself off", async () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
     const { c } = make(w);

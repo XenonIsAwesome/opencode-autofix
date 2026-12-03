@@ -7,7 +7,7 @@ export const withMarker = (body: string) => (body.includes(MARKER) ? body : `${b
 
 export interface Snapshot {
   cr: ChangeRequest;
-  headPipeline?: Pipeline;
+  headPipeline?: Pipeline; // the MR's pipeline
   failedJobs: (Job & { logTail: string })[]; // only meaningful when the head pipeline failed
   threads: Thread[];
 }
@@ -21,8 +21,9 @@ export function buildEvents(s: Snapshot, handled: ReadonlySet<string>, prev: Pre
   if (cr.hasConflicts) out.push({ kind: "conflict", id: eventIds.conflict(cr.headSha), headSha: cr.headSha, source: cr.sourceBranch, target: cr.targetBranch });
 
   const p = s.headPipeline;
-  // Only the pipeline of the current head counts; older commits are stale.
-  if (p && p.sha === cr.headSha) {
+  // The pipeline of the merge request counts (the caller picks it with mrPipeline), whichever commit it ran on:
+  // merge-request and merged-results pipelines run on a commit other than the branch head.
+  if (p) {
     if (p.status === "failed") {
       const blocking = s.failedJobs.filter((j) => !j.allowFailure && j.status === "failed");
       if (blocking.length) out.push({ kind: "pipeline-failed", id: eventIds.pipeline(p.id, "failed"), pipelineId: p.id, sha: p.sha, jobs: blocking.map((j) => ({ name: j.name, stage: j.stage, url: j.url, logTail: j.logTail })) });
