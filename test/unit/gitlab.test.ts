@@ -113,6 +113,10 @@ describe("gitlab provider (fake server)", () => {
     expect(await p.resolveChangeRequestUrl(`${base}/grp/proj/-/issues/12`)).toBeUndefined(); // not a merge request
     expect(await p.resolveChangeRequestUrl("not a url")).toBeUndefined();
     expect(await p.resolveChangeRequestUrl(`${base}/grp/none/-/merge_requests/1`)).toBeUndefined(); // project not visible
+    asked.length = 0; // an allowed list: a project outside it is never looked up
+    expect(await p.resolveChangeRequestUrl(`${base}/grp/proj/-/merge_requests/3`, ["grp/proj"])).toEqual({ repo: { host: new URL(base).host, path: "grp/proj" }, number: 3 });
+    expect(await p.resolveChangeRequestUrl(`${base}/other/private/-/merge_requests/3`, ["grp/proj"])).toBeUndefined();
+    expect(asked).toEqual(["grp/proj"]);
     const sub = new GitLabProvider(new Http({ baseUrl: `${base}/gitlab`, getToken: async () => "t" }), `${base}/gitlab`); // an instance under a sub-path
     asked.length = 0; (sub as any).findRepo = async (path: string) => { asked.push(path); return { host: "h", path }; };
     expect((await sub.resolveChangeRequestUrl(`${base}/gitlab/grp/proj/-/merge_requests/4`))?.number).toBe(4);

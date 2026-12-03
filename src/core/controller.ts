@@ -171,9 +171,8 @@ export class Controller {
       void this.detect(x).then(() => {
         if (!s.enabled || this.gone(x)) return;
         if (x.status === "other-instance") this.d.host.notify(s.id, "warning", `MR !${x.pinned} is watched by another instance of autofix, so it is not watched here.`);
-        if (this.d.autoStart) this.schedule(x, 0);
-        this.emit(s);
-      });
+      }).catch((e) => { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; })
+        .finally(() => { if (s.enabled && !this.gone(x)) { if (this.d.autoStart) this.schedule(x, 0); this.emit(s); } }); // a failed start is retried by the poll
     }
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
@@ -217,8 +216,10 @@ export class Controller {
     const text = String(ref).trim();
     if (/^!?\d+$/.test(text)) number = Number(text.replace("!", ""));
     else {
-      const found = await res.provider.resolveChangeRequestUrl?.(text);
-      if (!found) throw new Error(`not a merge request number or an address of a merge request on this forge: ${text.slice(0, 120)}`);
+      // Only this project (or the fork's upstream) may be looked up at all: the provider checks the path before it asks the forge anything.
+      if (!root.cr) await this.detect(root);
+      const found = await res.provider.resolveChangeRequestUrl?.(text, [res.repo.path, ...(root.cr ? [root.cr.repo.path] : [])]);
+      if (!found) throw new Error(`not a merge request number or an address of a merge request in this project: ${text.slice(0, 120)}`);
       repo = found.repo; number = found.number;
     }
     const unit = await this.addUnit(root, res, repo, number);
@@ -360,6 +361,13 @@ export class Controller {
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
     for (const x of s.extras) { x.enabled = s.enabled; x.status = s.enabled ? "watching" : "off"; }
     await this.detect(s);
+    // The new branch's own MR may be one that is already added: keep the added one out, or both units would watch it.
+    const own = (s as Sess).cr; // detect() set it; the assignments above narrowed it to undefined
+    if (own) {
+      const clash = s.extras.filter((x) => x.pinned === own.number || (x.mrKey !== undefined && x.mrKey === s.mrKey));
+      for (const x of clash) { this.stop(x); x.enabled = false; s.extras.splice(s.extras.indexOf(x), 1); }
+      if (clash.length) { this.saveExtras(s); this.d.host.notify(s.id, "info", `MR !${own.number} is this branch's own merge request now, so it is no longer listed as an added one.`); }
+    }
   }
   /** Poll for display only: no events are queued or delivered, and nothing is written to the persisted MR state. */
   private async viewTick(s: Sess) {

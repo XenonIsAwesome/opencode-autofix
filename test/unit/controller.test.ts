@@ -492,6 +492,36 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       expect((c as any).s.get("s1").extras[0].status).toBe("other-instance");
       expect(notes.some((n) => n.includes("MR !99 is watched by another instance"))).toBe(true);
     });
+    test("the same number added at once is added once", async () => {
+      const { c } = two(); c.attach("s1", "/x"); await c.enable("s1");
+      const r = await Promise.allSettled([c.track("s1", 99), c.track("s1", "!99"), c.track("s1", 99)]);
+      expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+      expect(r.filter((x) => x.status === "rejected").every((x: any) => /already/.test(String(x.reason)))).toBe(true);
+      expect((c as any).s.get("s1").extras).toHaveLength(1);
+    });
+    test("a start that throws on enable is logged and does not leave the added MR unscheduled", async () => {
+      const logs: string[] = [];
+      const m = two({ autoStart: true, host: { deliver: async () => {}, notify() {}, log: (_l: string, msg: string) => { logs.push(msg); } } as any });
+      m.c.attach("s1", "/x"); await m.c.track("s1", 99);
+      const orig = (m.c as any).detect.bind(m.c);
+      (m.c as any).detect = async (s: any) => { if (s.owner) throw new Error("boom"); return orig(s); };
+      await m.c.enable("s1"); await new Promise((r) => setTimeout(r, 20));
+      expect(logs.some((l) => l.includes("starting MR !99 failed: Error: boom"))).toBe(true);
+      expect((m.c as any).s.get("s1").extras[0].timer).toBeDefined(); // the poll takes it from here
+      m.c.dispose();
+    });
+    test("switching to a branch whose own MR is an added one drops the added entry", async () => {
+      let branch = "fix";
+      const { w, c, notes } = two({ resolve: async () => ({ ok: true, provider: w0().provider, repo, branch, branchKey: branch, mrKey: (n: number) => `h/g/p!${n}` }) as any });
+      function w0() { return w; }
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      branch = "other"; (w.provider as any).findChangeRequest = async () => ({ ...w.cr, ...w.other });
+      await (c as any).followBranch((c as any).s.get("s1"));
+      const root = (c as any).s.get("s1");
+      expect(root.cr.number).toBe(99); expect(root.extras).toHaveLength(0);
+      expect(c.view("s1").mrs).toBeUndefined();
+      expect(notes.some((n) => n.includes("is this branch's own merge request now"))).toBe(true);
+    });
     test("an MR removed while its flush is in flight delivers nothing", async () => {
       const { w, c, delivered } = two();
       w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
