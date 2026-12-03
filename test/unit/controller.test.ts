@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { HttpError } from "../../src/http";
 import { Controller, type Deps, type Resolved } from "../../src/core/controller";
 import { MARKER } from "../../src/core/detect";
 import type { ForgeProvider } from "../../src/core/provider";
@@ -385,11 +386,11 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       await new Promise((r) => setTimeout(r, 60));
       expect(delivered).toHaveLength(2); // and goes out when the agent is idle again
     });
-    test("a fork's saved upstream MR is restored (the branch's MR is detected first), and a saved MR that cannot be restored is kept", async () => {
+    test("a fork's saved upstream MR is restored (the branch's MR is detected first), and a saved MR that fails to restore for now is kept", async () => {
       const saved: any = { s1: [{ path: "up/p", number: 99 }, { path: "gone/proj", number: 7 }] };
       const { w, c } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
       w.cr.repo = { host: "h", path: "up/p" }; // the branch's MR is in the upstream project of a fork
-      (w.provider as any).findRepo = async (p: string) => (p === "gone/proj" ? undefined : { host: "h", path: p });
+      (w.provider as any).findRepo = async (p: string) => { if (p === "gone/proj") throw new Error("503 service unavailable"); return { host: "h", path: p }; }; // a transient failure
       c.attach("s1", "/x"); await c.restore("s1");
       expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]); // restored although the root MR was not detected before
       await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
@@ -408,6 +409,38 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       w.down = false; await c.restore("s1"); // the forge is back
       expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]);
       await c.restore("s1"); expect((c as any).s.get("s1").extras).toHaveLength(1); // no duplicate
+    });
+    describe("saved MRs that cannot be restored", () => {
+      const withSaved = (list: any[]) => {
+        const saved: any = { s1: list };
+        const m = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+        return { ...m, saved };
+      };
+      test("a deleted MR (404) is dropped from the saved list, with a notice, and not retried", async () => {
+        const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest; let calls = 0;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) { calls++; throw new HttpError(404, "not found"); } return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1");
+        expect(saved.s1).toEqual([]); expect(notes.filter((n) => n.includes("Dropped the saved merge request !99"))).toHaveLength(1);
+        await c.restore("s1"); await c.restore("s1"); expect(calls).toBe(1); // not tried again
+      });
+      test("a number the user added by hand while the entry was pending is not retried and not listed twice", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest; w.down = true;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && w.down) throw new Error("502"); return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1"); expect((c as any).s.get("s1").unrestored).toHaveLength(1);
+        w.down = false; await c.track("s1", 99); // added by hand
+        await c.restore("s1");
+        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("an entry that keeps failing is given up after a number of tries", async () => {
+        const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new Error("502"); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 12; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([]); expect(notes.some((n) => n.includes("Dropped the saved merge request !99"))).toBe(true);
+      });
     });
     test("an MR removed while its flush is in flight delivers nothing", async () => {
       const { w, c, delivered } = two();

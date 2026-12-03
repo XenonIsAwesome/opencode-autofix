@@ -54,13 +54,17 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: { path: string; number: number }[]; retrying?: boolean; restoreNotified?: boolean; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: { path: string; number: number }[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<number, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
 
 /** Thrown while restoring a saved added MR that is merged or closed by now. */
 class EndedError extends Error { constructor() { super("merge request ended"); } }
+/** A refusal that retrying cannot change: the MR or project is gone, it is in another project, or the number is already taken. A saved entry that hits it is dropped. */
+class PermanentError extends Error {}
+/** Failed attempts after which a saved MR that still cannot be restored is given up on. */
+const RESTORE_MAX_TRIES = 10;
 
 /** A UI that asked for the summary within this window keeps view-only polling alive for a session whose autofix is off. */
 const VIEW_TTL_MS = 120_000;
@@ -107,20 +111,27 @@ export class Controller {
     try {
       const res = known ?? await this.d.resolve(s.dir);
       if (!res.ok) return;
-      const done = new Set<number>(); const failed: string[] = []; let ended = false;
+      const done = new Set<number>(); const failed: string[] = []; const dropped: string[] = []; let changed = false;
+      if (!s.restoreTries) s.restoreTries = new Map<number, number>();
+      const tries = s.restoreTries;
       for (const x of [...s.unrestored]) {
         try {
           const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
-          if (!repo) throw new Error(`project ${x.path} not found`);
+          if (!repo) throw new PermanentError(`project ${x.path} not found`);
           await this.addUnit(s, res, repo, x.number, true); done.add(x.number);
         } catch (e) {
-          if (e instanceof EndedError) { done.add(x.number); ended = true; }
-          else { failed.push(`!${x.number}`); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+          if (e instanceof EndedError) { done.add(x.number); changed = true; }
+          else if (e instanceof PermanentError || (tries.set(x.number, (tries.get(x.number) ?? 0) + 1).get(x.number)! >= RESTORE_MAX_TRIES)) {
+            // gone, refused, already watched, or out of tries: stop retrying and forget it; say so unless the number is watched anyway
+            done.add(x.number); changed = true; this.d.host.log("warn", `giving up restoring MR !${x.number}: ${e}`);
+            if (!s.extras.some((u) => u.pinned === x.number)) dropped.push(`!${x.number}`);
+          } else { failed.push(`!${x.number}`); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
         }
       }
       s.unrestored = s.unrestored.filter((x) => !done.has(x.number));
-      if (ended) this.saveExtras(s);
+      if (changed) this.saveExtras(s);
       if (done.size) this.emit(s);
+      if (dropped.length) this.d.host.notify(s.id, "warning", `Dropped the saved merge request${dropped.length > 1 ? "s" : ""} ${dropped.join(", ")}: not found any more, not in this project, or could not be restored after ${RESTORE_MAX_TRIES} tries.`);
       if (failed.length && !s.restoreNotified) { s.restoreNotified = true; this.d.host.notify(s.id, "warning", `Could not restore the saved merge request${failed.length > 1 ? "s" : ""} ${failed.join(", ")} yet; autofix keeps trying.`); }
     } finally { s.retrying = false; }
   }
@@ -219,21 +230,21 @@ export class Controller {
    * in the session, so a number that is already taken is refused (tools and /autofix remove take only the number).
    */
   private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
-    if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new Error(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
+    if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new PermanentError(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
     // Reserve the number before the first await: the agent may issue several add calls at once, and each must see the others.
     if (!root.adding) root.adding = new Set<number>();
     const adding = root.adding;
-    if (adding.has(number)) throw new Error(`MR !${number} is already being added to this session`);
+    if (adding.has(number)) throw new PermanentError(`MR !${number} is already being added to this session`);
     adding.add(number);
     try { return await this.addUnitReserved(root, res, repo, number, restoring); } finally { adding.delete(number); }
   }
   private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean): Promise<Sess> {
     const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key || u.pinned === number || u.cr?.number === number)) throw new Error(`MR !${number} is already watched in this session (or another watched merge request has that number)`);
+    if (this.units(root).some((u) => u.mrKey === key || u.pinned === number || u.cr?.number === number)) throw new PermanentError(`MR !${number} is already watched in this session (or another watched merge request has that number)`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
-    catch (e) { throw new Error(e instanceof HttpError && e.status === 404 ? `merge request !${number} not found in ${repo.path}` : `could not read merge request !${number}: ${(e as any)?.message ?? e}`); }
+    catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`); }
     if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
     u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
