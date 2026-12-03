@@ -114,7 +114,7 @@ export class Controller {
     if (!res.ok) {
       s.res = undefined; s.cr = undefined;
       // A transport/HTTP failure during resolution must feed the backoff (error count, Retry-After), not just set a status.
-      if (res.error !== undefined && res.status !== "auth-expired") { this.fail(s, res.error); return; }
+      if (res.error !== undefined) { this.fail(s, res.error); return; }
       s.status = res.status; s.detail = res.detail; return;
     }
     s.res = res; s.branchKey = res.branchKey;
@@ -156,7 +156,7 @@ export class Controller {
       s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
       const pipes = await provider.listPipelines(cr.repo, cr.number);
       // One notion of "the pipeline" for the indicator and the agent alike: the pipeline of the MR (see mrPipeline).
-      const head = mrPipeline(pipes, cr.headPipelineId);
+      const head = mrPipeline(pipes, cr.headPipelineId, cr.headSha);
       s.pipelineStatus = head?.status; s.pipelineId = head?.id;
       await this.refreshView(s, cr, head);
       // Cheap gate: skip the heavy calls when nothing visible changed. Discussions are re-read every 5th tick regardless,
@@ -199,7 +199,7 @@ export class Controller {
     const cr = await provider.getChangeRequest(s.cr.repo, s.cr.number);
     s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
     const pipes = await provider.listPipelines(cr.repo, cr.number);
-    const head = mrPipeline(pipes, cr.headPipelineId);
+    const head = mrPipeline(pipes, cr.headPipelineId, cr.headSha);
     s.pipelineStatus = head?.status; s.pipelineId = head?.id;
     await this.refreshView(s, cr, head);
   }
@@ -223,15 +223,25 @@ export class Controller {
   }
   private fail(s: Sess, e: unknown) {
     const he = e instanceof HttpError ? e : undefined;
-    if (he?.status === 401 || he?.status === 403) { s.status = "auth-expired"; this.d.host.notify(s.id, "error", "GitLab authentication expired. Run /autofix login."); return; }
-    s.errors++; s.retryAfter = he?.retryAfterSeconds; s.status = "offline"; s.detail = he?.message ?? String(e);
+    if (he?.status === 401) {
+      // Only a 401 means the credential is bad. Tell the user once, on the transition, and back off while it stays that way.
+      const was = s.status;
+      s.status = "auth-expired"; s.errors++; s.retryAfter = undefined; s.detail = undefined;
+      if (was !== "auth-expired") this.d.host.notify(s.id, "error", "GitLab authentication expired. Run /autofix login.");
+      this.emit(s);
+      return;
+    }
+    s.errors++; s.retryAfter = he?.retryAfterSeconds; s.status = "offline";
+    // A 403 is a refused request (permission, scope or a rate limit), not an expired login: say what it was and back off.
+    s.detail = he?.status === 403 ? `GitLab refused the request (403): ${he.message}` : he?.message ?? String(e);
     this.d.host.log("warn", `poll failed: ${s.detail}`);
     this.emit(s);
   }
 
   // ---------- delivery ----------
   private async flush(s: Sess) {
-    if (!s.enabled || !s.cr || !s.mrKey || s.status === "needs-you") return;
+    if (!s.enabled || !s.cr || !s.mrKey) return;
+    // In "needs you" only the failure that hit the cap is held back: a pass, a different failure, threads and conflicts still flow.
     // A thread a human resolved while the event waited must not be delivered: re-check right before sending.
     const resolvedThreads = new Set<string>();
     if (s.idle && !s.working && s.queue.hasThreadEvents()) {
@@ -247,14 +257,20 @@ export class Controller {
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;
     if (failed) {
-      if (s.counter.recordFailure(fingerprint(failed.jobs))) {
+      const fp = fingerprint(failed.jobs);
+      if (s.status === "needs-you" && fp === s.counter.fingerprint) {
+        // The same failure is still there after the cap: do not act on it again, and do not repeat the notification.
+        toSend = batch.filter((e) => e.kind !== "pipeline-failed");
+      } else if (s.counter.recordFailure(fp)) {
         s.status = "needs-you";
         toSend = batch.filter((e) => e.kind !== "pipeline-failed");
         this.d.host.notify(s.id, "error", `Autofix needs you: the same failure survived ${this.d.maxAttempts} fix rounds on MR !${s.cr.number}.`);
         try { await s.res!.provider.postComment(s.cr.repo, s.cr.number, withMarker(`opencode-autofix stopped after ${this.d.maxAttempts} failed fix rounds for this failure and needs a human.`)); } catch { /* reported via status */ }
+      } else if (s.status === "needs-you") {
+        s.status = "watching"; // a different failure: the fingerprint change reset the counter (spec section 3)
       }
     }
-    if (batch.some((e) => e.kind === "pipeline-passed")) s.counter.onPass();
+    if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
     if (!toSend.length) return;
     const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines! });

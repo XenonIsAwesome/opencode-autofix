@@ -88,6 +88,51 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
     expect(w.posted.some((p: string) => p.includes("needs a human") && p.includes(MARKER))).toBe(true);
     c.resume("s1"); expect(c.report("s1").status).toBe("watching");
   });
+  test("needs-you holds only the failure that hit the cap: a different failure, a pass and threads still flow (spec section 3)", async () => {
+    const w = world(); const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) { w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1"); }
+    expect(c.report("s1").status).toBe("needs-you"); const n = delivered.length; const notified = notes.length;
+    // the same failure again: still held, and no new notification
+    w.cr.headSha = "h5"; w.cr.updatedAt = "u5"; w.pipes = [{ id: 5, sha: "h5", status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered).toHaveLength(n); expect(notes).toHaveLength(notified); expect(c.report("s1").status).toBe("needs-you");
+    // a review thread still gets through while needs-you
+    w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+    w.cr.updatedAt = "u6"; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.length).toBe(n + 1); expect(delivered.at(-1)!.text).toContain("Review thread T"); expect(c.report("s1").status).toBe("needs-you");
+    // a different failure resets the counter and delivers
+    w.log = "completely different error: segfault in module X"; w.cr.headSha = "h7"; w.cr.updatedAt = "u7"; w.pipes = [{ id: 7, sha: "h7", status: "failed", url: "p" }];
+    c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.at(-1)!.text).toContain("segfault"); expect(c.report("s1").status).not.toBe("needs-you");
+  });
+  test("a pass takes the session out of needs-you", async () => {
+    const w = world(); const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) { w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1"); }
+    expect(c.report("s1").status).toBe("needs-you");
+    w.cr.headSha = "h9"; w.cr.updatedAt = "u9"; w.pipes = [{ id: 9, sha: "h9", status: "success", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(c.report("s1").status).not.toBe("needs-you"); expect(c.report("s1").attempts).toBe(0);
+  });
+  test("auth: only a 401 is expiry, the user is told once, and polling backs off; a 403 is a refusal", async () => {
+    const { HttpError } = await import("../../src/http");
+    const w = world(); const { c, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.provider.getChangeRequest = async () => { throw new HttpError(401, "no"); };
+    await c.pollNow("s1"); await c.pollNow("s1"); await c.pollNow("s1");
+    expect(notes.filter((n) => n.includes("authentication expired"))).toHaveLength(1);
+    expect(c.report("s1").errors).toBeGreaterThanOrEqual(3);
+    w.provider.getChangeRequest = async () => { throw new HttpError(403, "forbidden"); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("offline"); expect(c.report("s1").detail).toContain("403");
+  });
+  test("nothing credential-shaped is delivered to the agent (logs, thread text)", async () => {
+    const w = world(); w.log = "curl https://gitlab/x?private_token=abc123def456\nAuthorization: Bearer glpat-SECRET0123456789abcdef\nreal failure line";
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("real failure line");
+    expect(delivered[0]!.text).not.toContain("glpat-SECRET0123456789abcdef");
+    expect(delivered[0]!.text).not.toContain("Bearer glpat");
+  });
   test("merged MR switches autofix off with a notice and nothing goes to the agent", async () => {
     const w = world(); w.pipes = []; const { c, delivered, notes } = make(w);
     c.attach("s1", "/x"); await c.enable("s1");
@@ -165,23 +210,27 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     expect(v.ci).toBe("running-failing");
     expect(delivered).toHaveLength(0);
   });
-  test("the CI indicator follows the pipeline of the MR, not of the head commit", async () => {
-    // A merge-request / merged-results pipeline runs on its own commit, so no pipeline has the branch head sha (h1).
-    const w = world(); w.pipes = [{ id: 7, sha: "old", status: "failed", url: "p" }, { id: 9, sha: "merge-commit", status: "success", url: "p" }];
+  test("the CI indicator follows the pipeline of the MR, not only of the head commit", async () => {
+    // Merged-results pipelines run on the merge ref, so no pipeline has the branch head sha (h1); an older commit's pipeline is stale.
+    const MR = "refs/merge-requests/56/merge";
+    const w = world(); w.pipes = [{ id: 7, sha: "old", ref: "fix", status: "failed", url: "p" }, { id: 9, sha: "merge-commit", ref: MR, status: "success", url: "p" }];
     const { c } = make(w);
     c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1")); // a UI is looking: display polling runs
-    expect(c.view("s1").ci).toBe("passed"); // newest MR pipeline (9), although neither matches the head sha
-    w.cr.headPipelineId = 7; w.cr.updatedAt = "u2"; // the forge names pipeline 7 as the MR's current pipeline: it wins over "newest"
+    expect(c.view("s1").ci).toBe("passed"); // pipeline 9; the failed one belongs to an older commit
+    w.pipes = [{ id: 7, sha: "old", ref: "fix", status: "failed", url: "p" }]; w.cr.updatedAt = "u2"; // only a stale pipeline remains
     await (c as any).tick((c as any).s.get("s1"));
-    expect(c.view("s1").ci).toBe("failed");
+    expect(c.view("s1").ci).toBe("unknown");
   });
-  test("the agent is handed the failure of the MR's pipeline even when it ran on another commit", async () => {
-    const w = world(); w.pipes = [{ id: 7, sha: "merge-commit", status: "failed", url: "p7" }]; // head commit is h1: no pipeline matches it
+  test("the agent is handed the failure of the MR's merged-results pipeline, and not a failure of an older commit", async () => {
+    const w = world(); w.pipes = [{ id: 7, sha: "merge-commit", ref: "refs/merge-requests/56/merge", status: "failed", url: "p7" }];
     const { c, delivered } = make(w);
     c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
     expect(delivered).toHaveLength(1);
     expect(delivered[0]!.text).toContain("failed");
     expect(c.view("s1").ci).toBe("failed"); // the sidebar and the agent agree
+    const w2 = world(); w2.pipes = [{ id: 3, sha: "older-commit", ref: "fix", status: "failed", url: "p3" }]; // right after a push, before the new pipeline
+    const x = make(w2); x.c.attach("s1", "/x"); await x.c.enable("s1"); await x.c.pollNow("s1");
+    expect(x.delivered).toHaveLength(0);
   });
   test("merged state is kept after autofix switches itself off", async () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];

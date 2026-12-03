@@ -13,13 +13,26 @@ export interface Summary {
   mr?: MrView; ci: CiState; ciLabel: string;
 }
 
+/** A merged-results pipeline runs on the MR's merge ref, i.e. on a commit that is not the branch head. */
+const MERGE_REF = /^refs\/merge-requests\/\d+\/merge$/;
+
 /**
- * The pipeline the CI indicator shows: the pipeline of the merge request, not of one commit.
- * That is the pipeline the forge names as the MR's current one, else the newest pipeline listed for the MR. It is not
- * matched on the head commit sha: a merged-results or merge-request pipeline runs on a different commit than the branch head.
+ * Is this pipeline a pipeline of the MR's current state? It ran on the head commit, or on the merge ref (merged results).
+ * Anything else belongs to an older commit and is stale (spec section 3: "pipelines for older commits are stale").
+ * Residual: a merged-results pipeline of the previous push still counts until GitLab creates the next one.
  */
-export function mrPipeline(pipes: Pipeline[], headPipelineId?: number): Pipeline | undefined {
-  return pipes.find((p) => p.id === headPipelineId) ?? [...pipes].sort((a, b) => b.id - a.id)[0];
+export function isCurrentPipeline(p: Pipeline, headSha: string): boolean {
+  return p.sha === headSha || (p.ref !== undefined && MERGE_REF.test(p.ref));
+}
+
+/**
+ * The pipeline of the merge request, shown by the CI indicator and followed by the agent: among the current pipelines,
+ * the one the forge names as the MR's pipeline (GitLab head_pipeline), else the newest. It is not matched on the head
+ * commit alone, because merge-request and merged-results pipelines run on another commit.
+ */
+export function mrPipeline(pipes: Pipeline[], headPipelineId: number | undefined, headSha: string): Pipeline | undefined {
+  const cur = pipes.filter((p) => isCurrentPipeline(p, headSha));
+  return cur.find((p) => p.id === headPipelineId) ?? [...cur].sort((a, b) => b.id - a.id)[0];
 }
 
 export const STUCK_AFTER_MS = 10 * 60_000;

@@ -40,6 +40,7 @@ beforeAll(() => {
             ], { "x-next-page": "2" });
       }
       if (p === "/projects/1/jobs/9/trace") return new Response("l1\nl2\nl3\nl4");
+      if (p === "/projects/1/jobs/10/trace") return new Response("deploy with token plain-opaque-token-9f8e7d6c5b ok\nlast line");
       if (req.method === "POST" && p.endsWith("/notes")) return j({ id: 10 });
       if (req.method === "PUT" && p.includes("/discussions/")) return j({});
       return new Response("nf", { status: 404 });
@@ -96,5 +97,11 @@ describe("gitlab provider (fake server)", () => {
       expect(e.status).toBe(429); expect(e.retryAfterSeconds).toBe(7);
       expect(e.message).not.toContain("supersecret");
     }
+  });
+  test("job logs are scrubbed of the exact token in use, even when it has no recognisable shape", async () => {
+    const p = mk("plain-opaque-token-9f8e7d6c5b"); const r = { host: "h", path: "grp/up" };
+    await p.currentUser(); // any request makes the client remember the token it used
+    const log = await p.jobLog(r, 10, 50);
+    expect(log).not.toContain("plain-opaque-token-9f8e7d6c5b"); expect(log).toContain("[REDACTED]"); expect(log).toContain("last line");
   });
 });

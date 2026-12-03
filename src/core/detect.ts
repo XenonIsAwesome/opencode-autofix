@@ -21,12 +21,11 @@ export function buildEvents(s: Snapshot, handled: ReadonlySet<string>, prev: Pre
   if (cr.hasConflicts) out.push({ kind: "conflict", id: eventIds.conflict(cr.headSha), headSha: cr.headSha, source: cr.sourceBranch, target: cr.targetBranch });
 
   const p = s.headPipeline;
-  // The pipeline of the merge request counts (the caller picks it with mrPipeline), whichever commit it ran on:
-  // merge-request and merged-results pipelines run on a commit other than the branch head.
+  // The pipeline of the merge request counts (the caller picks it with mrPipeline: head commit or merge ref only).
   if (p) {
     if (p.status === "failed") {
       const blocking = s.failedJobs.filter((j) => !j.allowFailure && j.status === "failed");
-      if (blocking.length) out.push({ kind: "pipeline-failed", id: eventIds.pipeline(p.id, "failed"), pipelineId: p.id, sha: p.sha, jobs: blocking.map((j) => ({ name: j.name, stage: j.stage, url: j.url, logTail: j.logTail })) });
+      if (blocking.length) out.push({ kind: "pipeline-failed", id: eventIds.pipeline(p.id, "failed"), pipelineId: p.id, sha: p.sha, headSha: cr.headSha, jobs: blocking.map((j) => ({ name: j.name, stage: j.stage, url: j.url, logTail: j.logTail })) });
     } else if (p.status === "success") {
       const transitioned = prev.headPipelineStatus && prev.headPipelineStatus.status !== "success";
       if (transitioned || prev.hadFailure) out.push({ kind: "pipeline-passed", id: eventIds.pipeline(p.id, "success"), pipelineId: p.id, sha: p.sha, url: p.url });

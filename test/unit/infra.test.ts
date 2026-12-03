@@ -101,3 +101,15 @@ describe("credentials (spec 6)", () => {
     expect(c?.method).toBe("glab");
   });
 });
+
+describe("lock heartbeat", () => {
+  test("a holder that polls rarely still looks alive: the heartbeat runs on its own timer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lockhb-")); const f = join(dir, "l.json");
+    const a = new Lock(f, 200, 1, () => Date.now(), 40), b = new Lock(f, 200, 2, () => Date.now(), 0);
+    expect(a.acquire()).toBe(true);
+    await new Promise((r) => setTimeout(r, 600)); // three times the stale time, with no further acquire() call
+    expect(b.acquire()).toBe(false);
+    a.release();
+    expect(b.acquire()).toBe(true);
+  });
+});

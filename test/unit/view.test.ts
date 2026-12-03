@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mrPipeline, deriveCi } from "../../src/core/view";
+import { isCurrentPipeline, mrPipeline, deriveCi } from "../../src/core/view";
 import type { Job, Pipeline } from "../../src/core/provider";
 
 const P = (status: Pipeline["status"]): Pipeline => ({ id: 1, sha: "a", status, url: "" });
@@ -19,12 +19,17 @@ describe("deriveCi", () => {
   test("failure outranks stuck", () => expect(deriveCi(P("running"), [J({ status: "failed" }), J({ status: "pending", stuck: true })], NOW).state).toBe("running-failing"));
 });
 
-describe("mrPipeline", () => {
-  const A: Pipeline = { id: 3, sha: "x", status: "failed", url: "" }, B: Pipeline = { id: 8, sha: "y", status: "success", url: "" };
-  test("the pipeline the forge names wins; otherwise the newest; none is undefined", () => {
-    expect(mrPipeline([A, B], 3)).toBe(A);
-    expect(mrPipeline([A, B])).toBe(B);
-    expect(mrPipeline([A, B], 99)).toBe(B);
-    expect(mrPipeline([])).toBeUndefined();
+describe("mrPipeline / isCurrentPipeline", () => {
+  const mk = (id: number, sha: string, ref?: string): Pipeline => ({ id, sha, ref, status: "success", url: "" });
+  test("current = head commit or merge ref; the forge's own pick wins, else the newest current one", () => {
+    const old = mk(3, "oldsha", "feat"), onHead = mk(5, "H", "feat"), merged = mk(8, "mergecommit", "refs/merge-requests/7/merge");
+    expect(isCurrentPipeline(old, "H")).toBe(false);
+    expect(isCurrentPipeline(onHead, "H")).toBe(true);
+    expect(isCurrentPipeline(merged, "H")).toBe(true);
+    expect(mrPipeline([old, onHead, merged], undefined, "H")).toBe(merged); // newest current
+    expect(mrPipeline([old, onHead, merged], 5, "H")).toBe(onHead); // forge names it
+    expect(mrPipeline([old, onHead, merged], 3, "H")).toBe(merged); // a named pipeline of an older commit is stale
+    expect(mrPipeline([old], undefined, "H")).toBeUndefined(); // only older commits: nothing current yet
+    expect(mrPipeline([], undefined, "H")).toBeUndefined();
   });
 });

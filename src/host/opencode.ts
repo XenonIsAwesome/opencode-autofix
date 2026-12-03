@@ -120,7 +120,7 @@ export function createPlugin() {
       const pinnedOptions = ctx.credential ? { codemode: { pinned: true } } : { pinned: true };
       const tool = (name: string, description: string, input: unknown, fn: (sessionID: string, a: any) => Promise<unknown>) => ({
         name, description, input, options: pinnedOptions,
-        execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: typeof r === "string" ? r : JSON.stringify(r, null, 2) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
+        execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: redact(typeof r === "string" ? r : JSON.stringify(r, null, 2)) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
       });
       ctx.tool.transform((editor: any) => {
         editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({}), (s) => controller.mrStatus(s)));
@@ -147,6 +147,8 @@ export function createPlugin() {
           for await (const ev of ctx.event.subscribe({ signal: ac.signal })) {
             write("debug", `event ${ev?.type} ${JSON.stringify(ev?.data ?? {}).slice(0, ev.type === "session.execution.failed" ? 1500 : 200)}`);
             const sid = ev?.data?.sessionID; if (!sid) continue;
+            // Any activity of a session re-arms it after a restart (its remembered toggle and counters are restored), not only a slash command.
+            if (ev.type !== "session.deleted" && ev.type !== "session.archived") void ensure(String(sid)).catch(() => {});
             // v2 emits execution lifecycle events (same names on 2.0.0 and 2.4.3); `session.idle` and `session.status` are kept as fallbacks.
             if (ev.type === "session.execution.started") controller.setIdle(String(sid), false);
             else if (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted" || ev.type === "session.idle") controller.setIdle(String(sid), true);

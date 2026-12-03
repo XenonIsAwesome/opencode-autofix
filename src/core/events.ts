@@ -1,7 +1,7 @@
 // Event identity, staleness and coalescing (spec sections 7 and 8).
 export type AutofixEvent =
   | { kind: "conflict"; id: string; headSha: string; source: string; target: string; files?: string[] }
-  | { kind: "pipeline-failed"; id: string; pipelineId: number; sha: string; jobs: { name: string; stage: string; url: string; logTail: string }[] }
+  | { kind: "pipeline-failed"; id: string; pipelineId: number; sha: string; /** MR head commit when the failure was detected */ headSha: string; jobs: { name: string; stage: string; url: string; logTail: string }[] }
   | { kind: "pipeline-passed"; id: string; pipelineId: number; sha: string; url: string }
   | { kind: "thread"; id: string; threadId: string; author: string; text: string; file?: string; line?: number; diffHunk?: string }
   | { kind: "notice"; id: string; text: string };
@@ -23,8 +23,8 @@ export function coalesce(pending: AutofixEvent[], now: CurrentState): AutofixEve
   const live = pending.filter((e) => {
     if (seen.has(e.id)) return false;
     seen.add(e.id);
-    // A failure is stale once the MR has a newer pipeline (a new commit starts one) or its current pipeline passed.
-    if (e.kind === "pipeline-failed" && ((now.pipelineId !== undefined && e.pipelineId !== now.pipelineId) || now.latestPipelinePassedForHead)) return false;
+    // A failure is stale once the MR head moved on (a push), the MR has a newer pipeline, or its current pipeline passed.
+    if (e.kind === "pipeline-failed" && (e.headSha !== now.headSha || (now.pipelineId !== undefined && e.pipelineId !== now.pipelineId) || now.latestPipelinePassedForHead)) return false;
     if (e.kind === "conflict" && e.headSha !== now.headSha) return false;
     if (e.kind === "thread" && now.resolvedThreads.has(e.threadId)) return false;
     return true;

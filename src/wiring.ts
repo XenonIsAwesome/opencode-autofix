@@ -48,7 +48,7 @@ export function makeResolver(d: WiringDeps) {
       if (!repo) return { ok: false, status: "unmapped", detail: `project ${mapped.projectPath} not found on ${host} (or no access)${parsed.scheme === "ssh" ? `; the ssh remote was assumed to be served at ${mapped.baseUrl}. If the web address differs, set it under \"hosts\" with sshAliases` : ""}` };
       return { ok: true, provider, repo, branch: git.branch, branchKey: `${git.root}|${git.branch}`, mrKey: (n) => `${host}/${mapped.projectPath}!${n}` };
     } catch (e: any) {
-      const status = e?.status === 401 || e?.status === 403 ? "auth-expired" : "offline";
+      const status = e?.status === 401 ? "auth-expired" : "offline"; // only a 401 is an expired login; a 403 is a refusal
       return { ok: false, status, detail: String(e?.message ?? e), error: e };
     }
   };

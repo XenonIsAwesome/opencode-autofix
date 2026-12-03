@@ -18,10 +18,15 @@ export interface HttpOptions {
 export class Http {
   private refreshing?: Promise<string | undefined>;
   private latest?: string; // most recent refreshed token
+  private seen = new Set<string>(); // every token this client used, so output shown to the model can be scrubbed of the exact values
   constructor(private o: HttpOptions) {}
+
+  /** Remove the tokens this client used (and anything that looks like a credential) from text that is shown to the model or logged. */
+  redactText(text: string): string { return redact(text, [...this.seen]); }
 
   async request(method: string, path: string, opts: { query?: Record<string, string | number | boolean | undefined>; body?: unknown; text?: boolean; headers?: Record<string, string> } = {}): Promise<{ data: any; headers: Headers }> {
     let token = this.latest ?? (await this.o.getToken());
+    if (token) this.seen.add(token);
     for (let attempt = 0; attempt < 2; attempt++) {
       const res = await this.once(method, path, opts, token);
       if (res.status === 401 && attempt === 0 && this.o.refresh) {
@@ -29,7 +34,7 @@ export class Http {
         if (this.latest && this.latest !== token) { token = this.latest; continue; }
         this.refreshing ??= this.o.refresh().finally(() => { this.refreshing = undefined; });
         const fresh = await this.refreshing;
-        if (fresh && fresh !== token) { this.latest = fresh; token = fresh; continue; }
+        if (fresh && fresh !== token) { this.latest = fresh; token = fresh; this.seen.add(fresh); continue; }
       }
       if (!res.ok) {
         const ra = Number(res.headers.get("retry-after"));

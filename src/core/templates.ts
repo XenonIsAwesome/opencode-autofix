@@ -1,5 +1,6 @@
 // Message templates in one file so they are easy to tune (spec section 8).
 import type { AutofixEvent } from "./events";
+import { redact } from "./redact";
 
 export interface MessageContext { number: number; branch: string; headSha: string; url: string; tailLines: number }
 
@@ -34,5 +35,5 @@ export function renderBatch(events: AutofixEvent[], c: MessageContext): string {
     } else if (e.kind === "pipeline-passed") blocks.push(`Pipeline #${e.pipelineId} passed: ${e.url}. Continue any pending comment work.`);
     else blocks.push(e.text);
   }
-  return `${head}\n\n${blocks.join("\n\n---\n\n")}`;
+  return redact(`${head}\n\n${blocks.join("\n\n---\n\n")}`); // nothing credential-shaped reaches the model (spec section 6)
 }

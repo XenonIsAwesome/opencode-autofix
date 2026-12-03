@@ -16,7 +16,7 @@ export interface ChangeRequest {
   headPipelineId?: number;
   hasConflicts: boolean; approved: boolean;
 }
-export interface Pipeline { id: number; sha: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
+export interface Pipeline { id: number; sha: string; /** git ref the pipeline ran on (GitLab: refs/merge-requests/N/merge for merged-results pipelines) */ ref?: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
 export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
 export interface DiffStats { additions: number; deletions: number }
 export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }

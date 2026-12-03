@@ -70,7 +70,7 @@ export class GitLabProvider implements ForgeProvider {
   async listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]> {
     const proj = await this.project(repo);
     const list = await this.http.paginate(`/projects/${proj.id}/merge_requests/${number}/pipelines`, {}, 2);
-    return list.map((p) => ({ id: p.id, sha: p.sha, status: mapPipelineStatus(p.status), url: p.web_url }));
+    return list.map((p) => ({ id: p.id, sha: p.sha, ref: p.ref, status: mapPipelineStatus(p.status), url: p.web_url }));
   }
 
   async listJobs(repo: RepoRef, pipelineId: number): Promise<Job[]> {
@@ -99,7 +99,8 @@ export class GitLabProvider implements ForgeProvider {
   async jobLog(repo: RepoRef, jobId: number, tailLines: number): Promise<string> {
     const proj = await this.project(repo);
     const { data } = await this.http.request("GET", `/projects/${proj.id}/jobs/${jobId}/trace`, { text: true });
-    return String(data).split("\n").slice(-tailLines).join("\n");
+    // Job logs can echo secrets (a leaked env var, a token in a URL): scrub them before they can reach the model.
+    return this.http.redactText(String(data).split("\n").slice(-tailLines).join("\n"));
   }
 
   async listThreads(repo: RepoRef, number: number): Promise<Thread[]> {
@@ -114,7 +115,7 @@ export class GitLabProvider implements ForgeProvider {
       out.push({
         id: d.id, resolvable: !!first.resolvable, resolved: first.resolvable ? notes.every((n) => !n.resolvable || n.resolved) : false,
         file: first.position?.new_path ?? first.position?.old_path, line: first.position?.new_line ?? first.position?.old_line ?? undefined,
-        notes: notes.map((n) => ({ id: n.id, author: n.author?.username ?? "", body: n.body, updatedAt: n.updated_at, isSelf: n.author?.username === me })),
+        notes: notes.map((n) => ({ id: n.id, author: n.author?.username ?? "", body: this.http.redactText(String(n.body ?? "")), updatedAt: n.updated_at, isSelf: n.author?.username === me })),
       });
     }
     return out;

@@ -62,7 +62,7 @@ describe("scheduler (spec 7)", () => {
 });
 
 const state = { headSha: "b", resolvedThreads: new Set<string>(), latestPipelinePassedForHead: false };
-const failed = (id: number, sha: string): AutofixEvent => ({ kind: "pipeline-failed", id: `pipeline:${id}:failed`, pipelineId: id, sha, jobs: [] });
+const failed = (id: number, sha: string): AutofixEvent => ({ kind: "pipeline-failed", id: `pipeline:${id}:failed`, pipelineId: id, sha, headSha: "b", jobs: [] });
 const thread = (id: string): AutofixEvent => ({ kind: "thread", id: `note:${id}:t`, threadId: id, author: "bob", text: "fix" });
 const conflict: AutofixEvent = { kind: "conflict", id: "conflict:b", headSha: "b", source: "f", target: "main" };
 
@@ -72,9 +72,11 @@ describe("events (spec 7, 8)", () => {
     expect(out.map((e) => e.kind)).toEqual(["conflict", "pipeline-failed", "thread"]);
     expect((out[1] as any).pipelineId).toBe(2);
   });
-  test("a failure of a pipeline the MR has moved past is dropped, whatever commit it ran on", () => {
+  test("a failure is dropped when the MR has a newer pipeline, or the head moved on while it waited", () => {
     expect(coalesce([failed(1, "merge-commit")], { ...state, pipelineId: 2 })).toEqual([]);
     expect(coalesce([failed(2, "merge-commit")], { ...state, pipelineId: 2 }).map((e) => e.kind)).toEqual(["pipeline-failed"]);
+    // the agent pushed a new commit (head b -> c) before the new pipeline exists: the old failure must not be delivered
+    expect(coalesce([failed(2, "merge-commit")], { ...state, headSha: "c", pipelineId: undefined })).toEqual([]);
   });
   test("failure followed by pass is dropped", () => {
     expect(coalesce([failed(2, "b")], { ...state, latestPipelinePassedForHead: true })).toEqual([]);

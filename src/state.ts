@@ -36,7 +36,9 @@ export const emptyMrState = (): MrState => ({ handledEvents: [], handledPipeline
 
 /** Cross-process lock with a heartbeat (spec section 7). */
 export class Lock {
-  constructor(private path: string, private staleMs = 30_000, private pid = process.pid, private now = () => Date.now()) {}
+  private timer?: ReturnType<typeof setInterval>;
+  /** The heartbeat runs on its own timer while the lock is held, so a long poll interval or backoff never makes a live holder look dead. */
+  constructor(private path: string, private staleMs = 30_000, private pid = process.pid, private now = () => Date.now(), private heartbeatMs = 10_000) {}
   /** Returns true if this process holds the lock after the call. */
   acquire(): boolean {
     try {
@@ -44,13 +46,17 @@ export class Lock {
         const cur = JSON.parse(readFileSync(this.path, "utf8"));
         if (cur.pid !== this.pid && this.now() - cur.beat < this.staleMs) return false;
       }
-      this.beat();
-      return true;
-    } catch { this.beat(); return true; }
+    } catch { /* unreadable lock file: treat as free */ }
+    this.beat();
+    if (!this.timer && this.heartbeatMs > 0) { this.timer = setInterval(() => { try { this.beat(); } catch { /* disk problem: the next beat retries */ } }, this.heartbeatMs); this.timer.unref?.(); }
+    return true;
   }
   beat() { writeFileSync(this.path, JSON.stringify({ pid: this.pid, beat: this.now() }), { mode: 0o600 }); }
   holder(): number | undefined { try { const c = JSON.parse(readFileSync(this.path, "utf8")); return this.now() - c.beat < this.staleMs ? c.pid : undefined; } catch { return undefined; } }
-  release() { try { const c = JSON.parse(readFileSync(this.path, "utf8")); if (c.pid === this.pid) unlinkSync(this.path); } catch { /* gone */ } }
+  release() {
+    if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
+    try { const c = JSON.parse(readFileSync(this.path, "utf8")); if (c.pid === this.pid) unlinkSync(this.path); } catch { /* gone */ }
+  }
 }
 
 /** Rotating log, token-free by construction: callers pass already-redacted text. */
