@@ -1,0 +1,24 @@
+{
+  "gitlab": "17.11.7",
+  "tokenSelf": {
+    "scopes": [
+      "api"
+    ],
+    "expiresAt": "2026-12-22",
+    "user": "autofixbot"
+  },
+  "mrFields": {
+    "has_head_pipeline": true,
+    "has_pipeline": true,
+    "detailed_merge_status": "mergeable",
+    "merge_status": "can_be_merged",
+    "has_conflicts": false,
+    "has_sha": true
+  },
+  "updatedAtBumpsOnNewNote": false,
+  "etag": {
+    "present": true,
+    "conditional304": true
+  },
+  "rateLimitHeaders": []
+}

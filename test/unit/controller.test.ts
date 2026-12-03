@@ -1,0 +1,296 @@
+import { describe, expect, test } from "bun:test";
+import { Controller, type Deps, type Resolved } from "../../src/core/controller";
+import { MARKER } from "../../src/core/detect";
+import type { ForgeProvider } from "../../src/core/provider";
+
+const repo = { host: "h", path: "g/p" };
+function world() {
+  const w: any = {
+    cr: { repo, number: 56, title: "t", url: "http://mr/56", state: "open", sourceBranch: "fix", targetBranch: "main", headSha: "h1", updatedAt: "u1", hasConflicts: false, approved: false },
+    pipes: [{ id: 1, sha: "h1", status: "failed", url: "p1" }],
+    jobs: [{ id: 11, name: "test", stage: "test", url: "j", allowFailure: false, status: "failed" }],
+    log: "boom", threads: [] as any[], posted: [] as string[], replies: [] as any[], resolved: [] as string[],
+  };
+  const provider: ForgeProvider = {
+    capabilities: { detailedMergeStatus: true, headPipeline: true, etag: false, resolveThread: true },
+    findRepo: async () => repo, currentUser: async () => "bot",
+    findChangeRequest: async () => (w.noMr ? undefined : { ...w.cr }), getChangeRequest: async () => ({ ...w.cr }),
+    listPipelines: async () => w.pipes, listJobs: async () => w.jobs, jobLog: async () => w.log, listThreads: async () => w.threads,
+    postComment: async (_r, _n, b) => { w.posted.push(b); }, reply: async (_r, _n, t, b) => { w.replies.push([t, b]); }, resolveThread: async (_r, _n, t) => { w.resolved.push(t); },
+  };
+  w.provider = provider;
+  return w;
+}
+function make(w: any, over: Partial<Deps> = {}) {
+  const delivered: { id: string; text: string }[] = []; const notes: string[] = [];
+  const store: any = { toggles: {} as any, mr: {} as any };
+  const deps: Deps = {
+    host: { deliver: async (id, _m, text) => { delivered.push({ id, text }); }, notify: (_i, l, m) => { notes.push(`${l}:${m}`); }, log() {} },
+    resolve: async (): Promise<Resolved> => ({ ok: true, provider: w.provider, repo, branch: "fix", branchKey: "fix", mrKey: (n) => `h/g/p!${n}` }),
+    persist: {
+      getToggle: (s, b) => !!store.toggles[`${s}|${b}`], setToggle: (s, b, on) => { store.toggles[`${s}|${b}`] = on; },
+      getMr: (k) => store.mr[k] ?? { handled: [], failures: { count: 0 }, hadFailure: false }, setMr: (k, v) => { store.mr[k] = v; },
+    },
+    autoStart: false, ...over,
+  };
+  const c = new Controller(deps);
+  return { c, delivered, notes, store };
+}
+
+describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
+  test("enable delivers the failed pipeline once, then holds until the fix lands", async () => {
+    const w = world(); const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text).toContain("Pipeline #1 failed");
+    expect(c.report("s1").status).toBe("working");
+    await c.pollNow("s1"); expect(delivered).toHaveLength(1); // no replay, and still busy
+    // Agent pushes a fix: new head, passing pipeline.
+    w.cr.headSha = "h2"; w.cr.updatedAt = "u2"; w.pipes = [{ id: 2, sha: "h2", status: "success", url: "p2" }, ...w.pipes];
+    c.setIdle("s1", true);
+    await c.pollNow("s1");
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1].text).toContain("Pipeline #2 passed");
+    expect(c.report("s1").attempts).toBe(0);
+  });
+  test("events during a busy turn are coalesced into one message", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); c.setIdle("s1", false);
+    w.cr.hasConflicts = true; w.cr.updatedAt = "u2";
+    w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+    await c.pollNow("s1"); expect(delivered).toHaveLength(0);
+    c.setIdle("s1", true); await new Promise((r) => setTimeout(r, 5));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text.indexOf("Merge conflict")).toBeLessThan(delivered[0].text.indexOf("Review thread"));
+  });
+  test("own marked reply creates no new event; tools add the marker and resolve", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    w.threads = [{ id: "T", resolvable: true, resolved: false, notes: [{ id: 1, author: "bob", body: "fix", updatedAt: "t", isSelf: false }] }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    await c.reply("s1", "T", "done"); await c.resolveThread("s1", "T"); await c.comment("s1", "summary");
+    expect(w.replies[0][1]).toContain(MARKER); expect(w.posted[0]).toContain(MARKER); expect(w.resolved).toEqual(["T"]);
+    w.threads[0].notes.push({ id: 2, author: "bot", body: `done\n\n${MARKER}`, updatedAt: "t2", isSelf: true });
+    c.setIdle("s1", true); await c.pollNow("s1"); expect(delivered).toHaveLength(1);
+  });
+  test("same failure for 3 rounds ends in needs-you; resume resets", async () => {
+    const w = world(); const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) {
+      w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }];
+      c.setIdle("s1", true); await c.pollNow("s1");
+    }
+    expect(delivered).toHaveLength(3);
+    expect(c.report("s1").status).toBe("needs-you");
+    expect(notes.some((n) => n.includes("needs you"))).toBe(true);
+    expect(w.posted.some((p: string) => p.includes("needs a human") && p.includes(MARKER))).toBe(true);
+    c.resume("s1"); expect(c.report("s1").status).toBe("watching");
+  });
+  test("needs-you holds only the failure that hit the cap: a different failure, a pass and threads still flow (spec section 3)", async () => {
+    const w = world(); const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) { w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1"); }
+    expect(c.report("s1").status).toBe("needs-you"); const n = delivered.length; const notified = notes.length;
+    // the same failure again: still held, and no new notification
+    w.cr.headSha = "h5"; w.cr.updatedAt = "u5"; w.pipes = [{ id: 5, sha: "h5", status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered).toHaveLength(n); expect(notes).toHaveLength(notified); expect(c.report("s1").status).toBe("needs-you");
+    // a review thread still gets through while needs-you
+    w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+    w.cr.updatedAt = "u6"; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.length).toBe(n + 1); expect(delivered.at(-1)!.text).toContain("Review thread T"); expect(c.report("s1").status).toBe("needs-you");
+    // a different failure resets the counter and delivers
+    w.log = "completely different error: segfault in module X"; w.cr.headSha = "h7"; w.cr.updatedAt = "u7"; w.pipes = [{ id: 7, sha: "h7", status: "failed", url: "p" }];
+    c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.at(-1)!.text).toContain("segfault"); expect(c.report("s1").status).not.toBe("needs-you");
+  });
+  test("a pass takes the session out of needs-you", async () => {
+    const w = world(); const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 1; i <= 4; i++) { w.cr.headSha = `h${i}`; w.cr.updatedAt = `u${i}`; w.pipes = [{ id: i, sha: `h${i}`, status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1"); }
+    expect(c.report("s1").status).toBe("needs-you");
+    w.cr.headSha = "h9"; w.cr.updatedAt = "u9"; w.pipes = [{ id: 9, sha: "h9", status: "success", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(c.report("s1").status).not.toBe("needs-you"); expect(c.report("s1").attempts).toBe(0);
+  });
+  test("auth: only a 401 is expiry, the user is told once, and polling backs off; a 403 is a refusal", async () => {
+    const { HttpError } = await import("../../src/http");
+    const w = world(); const { c, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.provider.getChangeRequest = async () => { throw new HttpError(401, "no"); };
+    await c.pollNow("s1"); await c.pollNow("s1"); await c.pollNow("s1");
+    expect(notes.filter((n) => n.includes("authentication expired"))).toHaveLength(1);
+    expect(c.report("s1").errors).toBeGreaterThanOrEqual(3);
+    w.provider.getChangeRequest = async () => { throw new HttpError(403, "forbidden"); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("offline"); expect(c.report("s1").detail).toContain("403");
+  });
+  test("nothing credential-shaped is delivered to the agent (logs, thread text)", async () => {
+    const w = world(); w.log = "curl https://gitlab/x?private_token=abc123def456\nAuthorization: Bearer glpat-SECRET0123456789abcdef\nreal failure line";
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("real failure line");
+    expect(delivered[0]!.text).not.toContain("glpat-SECRET0123456789abcdef");
+    expect(delivered[0]!.text).not.toContain("Bearer glpat");
+  });
+  test("per-MR state keeps the last seen head commit, the MR state and the threads seen resolved (spec section 7)", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    w.threads = [{ id: "R", resolvable: true, resolved: true, notes: [{ id: 1, author: "bob", body: "ok", updatedAt: "t", isSelf: false }] }];
+    const { c, store } = make(w) as any;
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    const st: any = Object.values(store.mr)[0];
+    expect(st.headSha).toBe("h1"); expect(st.mrState).toBe("open"); expect(st.resolvedThreads).toEqual(["R"]);
+  });
+  test("a failing delivery is not silent: the user is told once and status keeps the reason", async () => {
+    const w = world(); const { c, notes } = make(w, { host: { deliver: async () => { throw new Error("session.synthetic is not available"); }, notify: (_i: any, l: any, m: any) => { notes.push(`${l}:${m}`); }, log() {} } as any });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    w.cr.updatedAt = "u2"; w.pipes = [{ id: 2, sha: "h1", status: "failed", url: "p" }]; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(notes.filter((n) => n.includes("could not deliver"))).toHaveLength(1);
+    expect(c.report("s1").detail).toContain("session.synthetic");
+  });
+  test("merged MR switches autofix off with a notice and nothing goes to the agent", async () => {
+    const w = world(); w.pipes = []; const { c, delivered, notes } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.cr.state = "merged"; w.cr.updatedAt = "u9"; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("off"); expect(delivered).toHaveLength(0);
+    expect(notes.some((n) => n.includes("merged"))).toBe(true);
+  });
+  test("no MR yet, then MR appears; tools refuse while off", async () => {
+    const w = world(); w.noMr = true; w.pipes = [];
+    const { c } = make(w);
+    c.attach("s1", "/x"); await expect(c.comment("s1", "x")).rejects.toThrow("off");
+    await c.enable("s1"); expect(c.report("s1").status).toBe("no-mr");
+    w.noMr = false; await c.pollNow("s1"); expect(c.report("s1").mr?.number).toBe(56);
+  });
+  test("a newer session takes over the same MR", async () => {
+    const w = world(); const { c, notes } = make(w);
+    c.attach("a", "/x"); c.attach("b", "/x"); await c.enable("a"); await c.enable("b");
+    expect(c.report("a").status).toBe("off"); expect(notes.some((n) => n.includes("taken over"))).toBe(true);
+  });
+  test("401 means auth expired; failures give offline with backoff state", async () => {
+    const { HttpError } = await import("../../src/http");
+    const w = world(); const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.provider.getChangeRequest = async () => { throw new HttpError(401, "no"); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("auth-expired");
+    w.provider.getChangeRequest = async () => { throw new HttpError(429, "slow", 30); }; await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("offline");
+  });
+  test("other process holding the lock shows other-instance and delivers nothing", async () => {
+    const w = world(); const { c, delivered } = make(w, { lock: { acquire: () => false, release() {} } });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(c.report("s1").status).toBe("other-instance"); expect(delivered).toHaveLength(0);
+  });
+});
+
+describe("backoff when resolution itself fails", () => {
+  test("a 429 with Retry-After during resolve counts as an error and carries Retry-After", async () => {
+    const { HttpError } = await import("../../src/http");
+    const err = new HttpError(429, "GET /projects/x -> 429", 30);
+    const { c } = make(world(), { resolve: async (): Promise<Resolved> => ({ ok: false, status: "offline", detail: "429", error: err }) });
+    c.attach("s1", "/d"); await c.enable("s1");
+    const r = c.report("s1");
+    expect(r.status).toBe("offline");
+    expect(r.errors).toBeGreaterThan(0);
+    expect(r.retryAfter).toBe(30);
+  });
+});
+
+describe("stale thread at flush", () => {
+  test("a thread resolved by a human while the event waited is not delivered", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }]; w.jobs = [];
+    const th = { id: "T9", resolved: false, resolvable: true, file: "a.ts", line: 3, notes: [{ id: 1, author: "rev", body: "rename this", updatedAt: "t1", isSelf: false }] };
+    w.threads = [th];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    c.setIdle("s1", false);          // busy: the thread event is queued
+    await c.pollNow("s1");
+    th.resolved = true;              // a human resolves it meanwhile
+    c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.some((d) => d.text.includes("Review thread T9"))).toBe(false);
+  });
+});
+
+describe("sidebar view (summary, view-only polling, change notifications)", () => {
+  test("view-only poll shows MR, CI and stats with autofix off, and delivers nothing", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "running", url: "p" }]; w.jobs = [{ id: 11, name: "lint", stage: "t", url: "", allowFailure: false, status: "failed" }];
+    w.provider.diffStats = async () => ({ additions: 12, deletions: 3 });
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x");
+    expect(c.view("s1").mr).toBeUndefined();
+    await (c as any).tick((c as any).s.get("s1")); // what the view timer runs
+    const v = c.view("s1");
+    expect(v.enabled).toBe(false);
+    expect(v.mr).toMatchObject({ number: 56, state: "open", additions: 12, deletions: 3 });
+    expect(v.ci).toBe("running-failing");
+    expect(delivered).toHaveLength(0);
+  });
+  test("the CI indicator follows the pipeline of the MR, not only of the head commit", async () => {
+    // Merged-results pipelines run on the merge ref, so no pipeline has the branch head sha (h1); an older commit's pipeline is stale.
+    const MR = "refs/merge-requests/56/merge";
+    const w = world(); w.pipes = [{ id: 7, sha: "old", ref: "fix", status: "failed", url: "p" }, { id: 9, sha: "merge-commit", ref: MR, status: "success", url: "p" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1")); // a UI is looking: display polling runs
+    expect(c.view("s1").ci).toBe("passed"); // pipeline 9; the failed one belongs to an older commit
+    w.pipes = [{ id: 7, sha: "old", ref: "fix", status: "failed", url: "p" }]; w.cr.updatedAt = "u2"; // only a stale pipeline remains
+    await (c as any).tick((c as any).s.get("s1"));
+    expect(c.view("s1").ci).toBe("unknown");
+  });
+  test("the agent is handed the failure of the MR's merged-results pipeline, and not a failure of an older commit", async () => {
+    const w = world(); w.pipes = [{ id: 7, sha: "merge-commit", ref: "refs/merge-requests/56/merge", status: "failed", url: "p7" }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("failed");
+    expect(c.view("s1").ci).toBe("failed"); // the sidebar and the agent agree
+    const w2 = world(); w2.pipes = [{ id: 3, sha: "older-commit", ref: "fix", status: "failed", url: "p3" }]; // right after a push, before the new pipeline
+    const x = make(w2); x.c.attach("s1", "/x"); await x.c.enable("s1"); await x.c.pollNow("s1");
+    expect(x.delivered).toHaveLength(0);
+  });
+  test("merged state is kept after autofix switches itself off", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    w.cr.state = "merged"; w.cr.updatedAt = "u9";
+    await c.pollNow("s1");
+    const v = c.view("s1");
+    expect(v.enabled).toBe(false);
+    expect(v.mr?.state).toBe("merged");
+    expect(v.ci).toBe("passed");
+  });
+  test("onChange fires on a change and not on an identical poll", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "running", url: "p" }]; w.jobs = [];
+    const seen: string[] = [];
+    const { c } = make(w, { onChange: (_id, s) => seen.push(`${s.enabled}:${s.ci}`) });
+    c.attach("s1", "/x"); await c.enable("s1"); await c.pollNow("s1");
+    const n = seen.length; await c.pollNow("s1"); expect(seen.length).toBe(n);
+    w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }]; await c.pollNow("s1");
+    expect(seen[seen.length - 1]).toBe("true:passed");
+  });
+});
+
+describe("restart and branch behavior (spec sections 5 and 7)", () => {
+  test("failure counter and needs-you survive a restart", async () => {
+    const w = world(); const a = make(w, {});
+    a.c.attach("s1", "/x"); await a.c.enable("s1");
+    for (let i = 0; i < 4; i++) { await a.c.pollNow("s1"); a.c.setIdle("s1", true); w.cr.updatedAt = `u${i + 2}`; w.cr.headSha = `h${i + 2}`; w.pipes = [{ id: 10 + i, sha: `h${i + 2}`, status: "failed", url: "p" }]; }
+    expect(a.c.report("s1").status).toBe("needs-you");
+    // "Restart": a new controller on the same persisted store.
+    const b = make(w, { persist: { getToggle: (s: string, k: string) => !!a.store.toggles[`${s}|${k}`], setToggle() {}, getMr: (k: string) => a.store.mr[k] ?? { handled: [], failures: { count: 0 }, hadFailure: false }, setMr() {} } });
+    b.c.attach("s1", "/x"); await b.c.restore("s1");
+    expect(b.c.report("s1").enabled).toBe(true);
+    expect(b.c.report("s1").status).toBe("needs-you");
+  });
+  test("a branch switch re-detects the MR and applies that branch's remembered toggle", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    let branch = "fix";
+    const { c, store } = make(w, { resolve: async (): Promise<Resolved> => ({ ok: true, provider: w.provider, repo, branch, branchKey: branch, mrKey: (n) => `h/g/p!${n}` }) });
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (let i = 0; i < 6; i++) await c.pollNow("s1");
+    expect(c.report("s1").enabled).toBe(true);
+    branch = "other"; store.toggles["s1|other"] = false; w.noMr = true;
+    for (let i = 0; i < 6; i++) await c.pollNow("s1");
+    expect(c.report("s1").enabled).toBe(false);
+    expect(c.report("s1").mr).toBeUndefined();
+  });
+});

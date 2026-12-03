@@ -1,0 +1,44 @@
+name: canary
+# Smoke tests against the newest stable and the newest pre-release/dev opencode. A failure opens or updates an issue.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *"
+permissions:
+  contents: read
+  issues: write
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile
+      - id: run
+        # Explicit bash keeps `-e -o pipefail`: without it a failing canary.sh would be hidden by `tee` and the issue would never open.
+        shell: bash
+        run: scripts/canary.sh 2>&1 | tee canary.log
+        continue-on-error: true
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "canary: newest stable and pre-release opencode" "${{ steps.run.outcome }}" "log=see the canary-log artifact"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: canary-log
+          path: canary.log
+      - name: Open or update the canary issue on failure
+        if: steps.run.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="canary: opencode smoke tests failing"
+          body="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          n=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+          exit 1

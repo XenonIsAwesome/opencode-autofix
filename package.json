@@ -1,0 +1,65 @@
+{
+  "name": "opencode-autofix",
+  "version": "0.0.0-dev",
+  "description": "opencode plugin that watches the GitLab merge request of the current branch and hands CI failures and review comments to the agent",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "bun test test/unit",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build",
+    "lint": "biome lint . --diagnostic-level=error",
+    "smoke": "bun scripts/smoke-bundle.ts",
+    "traceability": "bun scripts/check-traceability.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@opencode/plugin": "^2.4.3",
+    "@opentui/core": "^0.9.9",
+    "@opentui/solid": "^0.9.9",
+    "@types/bun": "^1.4.5",
+    "solid-js": "^1.9.17",
+    "typescript": "^5.6.0",
+    "vite": "^7.3.7",
+    "vite-plugin-solid": "^2.11.10"
+  },
+  "main": "dist/opencode-autofix.js",
+  "bin": {
+    "opencode-autofix": "dist/opencode-autofix.js"
+  },
+  "exports": {
+    ".": "./dist/opencode-autofix.js",
+    "./server": "./dist/opencode-autofix.js",
+    "./tui": "./dist/opencode-autofix-tui.js",
+    "./package.json": "./package.json",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "dist/opencode-autofix.js",
+    "dist/opencode-autofix-tui.js",
+    "README.md",
+    "LICENSE",
+    "docs",
+    "dist/gui-experimental.cjs"
+  ],
+  "peerDependencies": {
+    "@opencode/cli": ">=2.0.0",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/cli": {
+      "optional": true
+    },
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  }
+}

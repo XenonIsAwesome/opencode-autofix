@@ -1,0 +1,41 @@
+// Neutral forge interface (spec section 4). No GitLab terms here: change request, number, thread.
+export interface ProviderCapabilities {
+  detailedMergeStatus: boolean;
+  headPipeline: boolean;
+  etag: boolean;
+  resolveThread: boolean;
+}
+export interface RepoRef { host: string; path: string } // path = "group/sub/project"
+export interface ChangeRequest {
+  repo: RepoRef; // where the change request lives (the upstream project for fork MRs)
+  number: number; title: string; url: string;
+  state: "open" | "merged" | "closed";
+  sourceBranch: string; targetBranch: string;
+  headSha: string; updatedAt: string;
+  /** The pipeline the forge reports as the change request's current pipeline (GitLab: head_pipeline), when it says so. */
+  headPipelineId?: number;
+  hasConflicts: boolean; approved: boolean;
+}
+export interface Pipeline { id: number; sha: string; /** git ref the pipeline ran on (GitLab: refs/merge-requests/N/merge for merged-results pipelines) */ ref?: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
+export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
+export interface DiffStats { additions: number; deletions: number }
+export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }
+export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; diffHunk?: string; notes: ThreadNote[] }
+
+export interface ForgeProvider {
+  readonly capabilities: ProviderCapabilities;
+  /** Resolve a project path to a repo, or undefined when it does not exist or is not visible. */
+  findRepo(path: string): Promise<RepoRef | undefined>;
+  currentUser(): Promise<string>;
+  findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
+  getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
+  /** Added/removed line counts of the change request (cheap to skip: optional). */
+  diffStats?(repo: RepoRef, number: number): Promise<DiffStats | undefined>;
+  listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;
+  listJobs(repo: RepoRef, pipelineId: number): Promise<Job[]>;
+  jobLog(repo: RepoRef, jobId: number, tailLines: number): Promise<string>;
+  listThreads(repo: RepoRef, number: number): Promise<Thread[]>;
+  postComment(repo: RepoRef, number: number, body: string): Promise<void>;
+  reply(repo: RepoRef, number: number, threadId: string, body: string): Promise<void>;
+  resolveThread(repo: RepoRef, number: number, threadId: string): Promise<void>;
+}

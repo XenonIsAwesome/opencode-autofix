@@ -1,0 +1,50 @@
+name: gitlab-matrix
+# Provider integration tests against real GitLab CE with every supported minor line.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *" # nightly
+  push:
+    branches: [main]
+    paths: ["src/gitlab/**", "src/http.ts", "test/gitlab/**", "test/harness/gitlab-real.ts", "scripts/gitlab-int.sh", ".github/workflows/gitlab-matrix.yml"]
+  pull_request: # same paths as the push trigger (kept in sync by a unit test; GitHub's YAML anchors are avoided on purpose)
+    paths: ["src/gitlab/**", "src/http.ts", "test/gitlab/**", "test/harness/gitlab-real.ts", "scripts/gitlab-int.sh", ".github/workflows/gitlab-matrix.yml"]
+permissions:
+  contents: read
+# A newer push to the same PR cancels the superseded matrix; main, scheduled and manual runs are never cancelled.
+concurrency:
+  group: gitlab-matrix-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      gitlab: ${{ steps.m.outputs.gitlab }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: echo "gitlab=$(scripts/matrix.sh gitlab)" >> "$GITHUB_OUTPUT" # the list lives in test/versions.json
+  gitlab:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gitlab: ${{ fromJSON(needs.matrix.outputs.gitlab) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: scripts/gitlab-int.sh ${{ matrix.gitlab }}
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "gitlab-matrix: GitLab CE ${{ matrix.gitlab }}" "${{ job.status }}" "level=provider integration (real GitLab CE and runner)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gitlab-${{ matrix.gitlab }}-observations
+          path: test-results/
+          if-no-files-found: ignore

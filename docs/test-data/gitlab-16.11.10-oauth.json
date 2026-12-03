@@ -1,0 +1,11 @@
+{
+  "gitlab": "16.11.10",
+  "refreshTokenIssued": true,
+  "expiresInSeconds": 7200,
+  "refreshWorks": true,
+  "randomLoopbackPortAcceptedWhenRegisteredWithoutPort": true,
+  "deviceFlow": {
+    "available": false,
+    "reason": "device flow not available: 404 "
+  }
+}

@@ -1,0 +1,107 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { GitLabProvider } from "../../src/gitlab/provider";
+import { Http, HttpError } from "../../src/http";
+
+let server: ReturnType<typeof Bun.serve>;
+let base = "";
+const calls: string[] = [];
+let tokenSeen: string[] = [];
+let failFirst401 = false;
+let rate = 0;
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url);
+      const key = `${req.method} ${u.pathname.replace("/api/v4", "")}${u.search}`;
+      calls.push(key);
+      tokenSeen.push(req.headers.get("authorization") ?? "");
+      const j = (o: unknown, h: Record<string, string> = {}) => new Response(JSON.stringify(o), { headers: { "content-type": "application/json", ...h } });
+      if (failFirst401 && req.headers.get("authorization") === "Bearer old") return new Response("no", { status: 401 });
+      if (rate-- > 0) return new Response("slow down", { status: 429, headers: { "retry-after": "7" } });
+      const p = u.pathname.replace("/api/v4", "");
+      if (p === "/user") return j({ id: 1, username: "bot" });
+      if (p === "/projects/grp%2Ffork") return j({ id: 2, forked_from_project: { id: 1, path_with_namespace: "grp/up" } });
+      if (p === "/projects/grp%2Fup") return j({ id: 1 });
+      if (p === "/projects/grp%2Fnone") return new Response("{}", { status: 404 });
+      if (p === "/projects/2/merge_requests") return j([]);
+      if (p === "/projects/1/merge_requests") return j([
+        { iid: 5, source_project_id: 2, title: "fork mr", web_url: "u", state: "opened", source_branch: "f", target_branch: "main", sha: "abc", updated_at: "2026-01-02T00:00:00Z", has_conflicts: false, detailed_merge_status: "mergeable" },
+        { iid: 6, source_project_id: 99, title: "other", web_url: "u", state: "opened", source_branch: "f", target_branch: "main", sha: "zzz", updated_at: "2026-01-03T00:00:00Z" },
+      ]);
+      if (p === "/projects/1/merge_requests/5") return j({ iid: 5, title: "t", web_url: "u", state: "opened", source_branch: "f", target_branch: "main", sha: "abc", updated_at: "x", detailed_merge_status: "conflict" });
+      if (p === "/projects/1/merge_requests/5/approvals") return j({ approved: true });
+      if (p === "/projects/1/merge_requests/5/discussions") {
+        return u.searchParams.get("page") === "2"
+          ? j([{ id: "d2", notes: [{ id: 3, system: true, body: "merged" }] }])
+          : j([
+              { id: "d1", notes: [{ id: 1, body: "fix this", author: { username: "bob" }, updated_at: "t1", resolvable: true, resolved: false, position: { new_path: "a.ts", new_line: 3 } }, { id: 2, body: "ok", author: { username: "bot" }, updated_at: "t2", resolvable: true, resolved: false }] },
+            ], { "x-next-page": "2" });
+      }
+      if (p === "/projects/1/jobs/9/trace") return new Response("l1\nl2\nl3\nl4");
+      if (p === "/projects/1/jobs/10/trace") return new Response("deploy with token plain-opaque-token-9f8e7d6c5b ok\nlast line");
+      if (req.method === "POST" && p.endsWith("/notes")) return j({ id: 10 });
+      if (req.method === "PUT" && p.includes("/discussions/")) return j({});
+      return new Response("nf", { status: 404 });
+    },
+  });
+  base = `http://127.0.0.1:${server.port}`;
+});
+afterAll(() => server.stop(true));
+
+const mk = (token = "t") => new GitLabProvider(new Http({ baseUrl: base, getToken: async () => token }), base);
+
+describe("gitlab provider (fake server)", () => {
+  test("fork MR found upstream, filtered by source project", async () => {
+    const p = mk();
+    const repo = (await p.findRepo("grp/fork"))!;
+    const cr = (await p.findChangeRequest(repo, "f"))!;
+    expect(cr.number).toBe(5);
+    expect(cr.repo.path).toBe("grp/up");
+  });
+  test("missing project is undefined", async () => expect(await mk().findRepo("grp/none")).toBeUndefined());
+  test("conflict from detailed_merge_status, approvals optional", async () => {
+    const p = mk();
+    const cr = await p.getChangeRequest({ host: "h", path: "grp/up" }, 5);
+    expect(cr.hasConflicts).toBe(true);
+    expect(cr.approved).toBe(true);
+    expect(cr.state).toBe("open");
+  });
+  test("threads paginate, skip system notes, mark own notes", async () => {
+    const t = await mk().listThreads({ host: "h", path: "grp/up" }, 5);
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ id: "d1", file: "a.ts", line: 3, resolved: false });
+    expect(t[0].notes.map((n) => n.isSelf)).toEqual([false, true]);
+  });
+  test("log tail and write calls", async () => {
+    const p = mk(); const r = { host: "h", path: "grp/up" };
+    expect(await p.jobLog(r, 9, 2)).toBe("l3\nl4");
+    await p.postComment(r, 5, "hi"); await p.reply(r, 5, "d1", "r"); await p.resolveThread(r, 5, "d1");
+    expect(calls).toContain("PUT /projects/1/merge_requests/5/discussions/d1");
+  });
+  test("401 refreshes once, single-flight", async () => {
+    failFirst401 = true; tokenSeen = [];
+    let refreshes = 0;
+    const http = new Http({ baseUrl: base, getToken: async () => "old", refresh: async () => { refreshes++; return "new"; } });
+    const [a, b] = await Promise.all([http.request("GET", "/user"), http.request("GET", "/user")]);
+    failFirst401 = false;
+    expect(a.data.username).toBe("bot"); expect(b.data.username).toBe("bot");
+    expect(refreshes).toBe(1);
+  });
+  test("429 surfaces Retry-After and never leaks the token", async () => {
+    rate = 1;
+    const http = new Http({ baseUrl: base, getToken: async () => "glpat-supersecret12345" });
+    try { await http.request("GET", "/user"); throw new Error("should fail"); } catch (e: any) {
+      expect(e).toBeInstanceOf(HttpError);
+      expect(e.status).toBe(429); expect(e.retryAfterSeconds).toBe(7);
+      expect(e.message).not.toContain("supersecret");
+    }
+  });
+  test("job logs are scrubbed of the exact token in use, even when it has no recognisable shape", async () => {
+    const p = mk("plain-opaque-token-9f8e7d6c5b"); const r = { host: "h", path: "grp/up" };
+    await p.currentUser(); // any request makes the client remember the token it used
+    const log = await p.jobLog(r, 10, 50);
+    expect(log).not.toContain("plain-opaque-token-9f8e7d6c5b"); expect(log).toContain("[REDACTED]"); expect(log).toContain("last line");
+  });
+});

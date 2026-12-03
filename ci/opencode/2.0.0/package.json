@@ -1,0 +1,6 @@
+{
+  "name": "opencode-cli-pin",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": { "@opencode/cli": "2.0.0" }
+}
