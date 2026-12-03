@@ -43,6 +43,17 @@ export async function waitUntil<T>(what: string, f: () => Promise<T | undefined 
   throw new Error(`timeout waiting for ${what}${last ? `: ${last}` : ""}`);
 }
 
+/**
+ * Create a merge request right after its branch was pushed. GitLab checks the source branch against a cached branch list that is refreshed
+ * shortly after the push, even when the branches API already serves it ("source_branch does not exist"): retry on exactly that answer.
+ */
+export async function createMr(api: (method: string, path: string, body?: unknown) => Promise<any>, projectId: number, body: Record<string, unknown>) {
+  return waitUntil("merge request created", async () => {
+    try { return await api("POST", `/projects/${projectId}/merge_requests`, body); }
+    catch (e: any) { if (e?.status === 400 && /does not exist/.test(String(e.message))) return undefined; throw e; }
+  }, 60_000, 1500);
+}
+
 /** Starts a shell-executor runner (host network) registered as an instance runner. Needs an admin token. */
 export async function startRunner(r: Real, name: string) {
   const res = await r.root("POST", "/user/runners", { runner_type: "instance_type", description: name, run_untagged: true, tag_list: [] });

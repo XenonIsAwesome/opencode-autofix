@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { GitLabProvider } from "../../src/gitlab/provider";
 import { Http } from "../../src/http";
 import { verifyCredential } from "../../src/auth/verify";
-import { commit, connect, createProject, createUser, startRunner, waitUntil, type Real } from "../harness/gitlab-real";
+import { commit, connect, createMr, createProject, createUser, startRunner, waitUntil, type Real } from "../harness/gitlab-real";
 
 const URL_ = process.env.GITLAB_URL; const CONTAINER = process.env.GITLAB_CONTAINER ?? "gl"; const VERSION = process.env.GITLAB_VERSION ?? "unknown";
 const d = URL_ ? describe : describe.skip; // reported as not run, never faked
@@ -27,7 +27,7 @@ d(`provider against GitLab ${VERSION}`, () => {
     gl = mk(bot.token); rv = mk(reviewer.token);
     repo = { host: new URL(URL_!).host, path: proj.path_with_namespace };
     await commit(r.root, proj.id, "feat", "feature", [{ action: "create", file_path: "a.txt", content: "one\n" }], proj.default_branch);
-    const mr = await bot.api("POST", `/projects/${proj.id}/merge_requests`, { source_branch: "feat", target_branch: proj.default_branch, title: "Feature" });
+    const mr = await createMr(bot.api, proj.id, { source_branch: "feat", target_branch: proj.default_branch, title: "Feature" });
     iid = mr.iid;
   }, 300_000);
   afterAll(() => { runner?.stop(); mkdirSync("test-results", { recursive: true }); writeFileSync(`test-results/gitlab-${VERSION}-observations.json`, JSON.stringify(obs, null, 2)); });
@@ -90,7 +90,7 @@ d(`provider against GitLab ${VERSION}`, () => {
     const fork = await reviewer.api("POST", `/projects/${proj.id}/fork`, { name: "pfork", path: "pfork" });
     await waitUntil("fork ready", async () => (await reviewer.api("GET", `/projects/${fork.id}`)).import_status === "finished" || undefined, 120_000);
     await commit(reviewer.api, fork.id, "forkfeat", "fork change", [{ action: "create", file_path: "f.txt", content: "f\n" }], proj.default_branch);
-    const mr = await reviewer.api("POST", `/projects/${fork.id}/merge_requests`, { source_branch: "forkfeat", target_branch: proj.default_branch, title: "From fork", target_project_id: proj.id });
+    const mr = await createMr(reviewer.api, fork.id, { source_branch: "forkfeat", target_branch: proj.default_branch, title: "From fork", target_project_id: proj.id });
     const rrepo = { host: repo.host, path: fork.path_with_namespace };
     const found = (await rv.findChangeRequest(rrepo, "forkfeat"))!;
     expect(found.number).toBe(mr.iid); expect(found.repo.path).toBe(proj.path_with_namespace);
@@ -99,7 +99,7 @@ d(`provider against GitLab ${VERSION}`, () => {
     await commit(r.root, proj.id, "confl", "base", [{ action: "create", file_path: "c.txt", content: "A\n" }], proj.default_branch);
     await r.root("PUT", `/projects/${proj.id}/repository/branches`, {}).catch(() => {});
     await commit(r.root, proj.id, "confl2", "mine", [{ action: "update", file_path: "c.txt", content: "mine\n" }], "confl");
-    const mr = await bot.api("POST", `/projects/${proj.id}/merge_requests`, { source_branch: "confl2", target_branch: "confl", title: "Conflicting" });
+    const mr = await createMr(bot.api, proj.id, { source_branch: "confl2", target_branch: "confl", title: "Conflicting" });
     await commit(r.root, proj.id, "confl", "theirs", [{ action: "update", file_path: "c.txt", content: "theirs\n" }]);
     const cr = await waitUntil("conflict", async () => { const c = await gl.getChangeRequest(repo, mr.iid); return c.hasConflicts && c; });
     expect(cr.hasConflicts).toBe(true);
