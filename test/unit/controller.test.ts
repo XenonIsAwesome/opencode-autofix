@@ -452,6 +452,23 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         for (let i = 0; i < 25; i++) await c.restore("s1");
         expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
       });
+      test("rate limiting (429) and timeouts (408) are transient: they never use up the tries", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new HttpError(n % 2 ? 429 : 408, "slow down"); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 25; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("enable does not wait for the saved MRs that are being restored", async () => {
+        const { w, c } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+        c.attach("s1", "/x"); await c.restore("s1");
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) await gate; return get(r, n); };
+        const st = await Promise.race([c.enable("s1"), new Promise((r) => setTimeout(() => r("slow"), 200))]);
+        expect(st).not.toBe("slow"); release();
+      });
       test("an entry the forge keeps refusing (4xx) is given up after a number of tries", async () => {
         const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
         const get = (w.provider as any).getChangeRequest;

@@ -114,8 +114,8 @@ export class Controller {
       const done = new Set<number>(); const failed: string[] = []; const dropped: string[] = []; let changed = false;
       if (!s.restoreTries) s.restoreTries = new Map<number, number>();
       const tries = s.restoreTries;
-      // Only a reachable forge that keeps refusing (a 4xx other than 404) counts toward giving up; a network error, a 5xx or an outage is retried for as long as it lasts.
-      const refused = (e: unknown) => { const c = (e as any)?.cause ?? e; return c instanceof HttpError && c.status >= 400 && c.status < 500; };
+      // Only a reachable forge that keeps refusing (401, 403, 410, 422; not 404, and not the transient 408 or 429) counts toward giving up; a network error, a 5xx or an outage is retried for as long as it lasts.
+      const refused = (e: unknown) => { const c = (e as any)?.cause ?? e; return c instanceof HttpError && [401, 403, 410, 422].includes(c.status); };
       for (const x of [...s.unrestored]) {
         try {
           const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
@@ -164,7 +164,7 @@ export class Controller {
     // A newer session takes over an MR that another session in this process is watching.
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
-    await this.retryUnrestored(s); // a saved MR that was missing at restart
+    void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
     // The added MRs start in parallel and do not hold the branch's own MR back: a slow or failing forge must not delay enabling the session.
     for (const x of s.extras) {
       x.enabled = true; x.abort = new AbortController();

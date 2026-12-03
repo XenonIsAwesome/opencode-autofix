@@ -29,8 +29,11 @@ export interface ForgeProvider {
   currentUser(): Promise<string>;
   findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
   getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
-  /** Parse the web address of a change request on this forge into its repo and number, or undefined when it is not one of this forge. */
-  resolveChangeRequestUrl?(url: string, allowedPaths?: string[]): Promise<{ repo: RepoRef; number: number } | undefined>;
+  /**
+   * Parse the web address of a change request on this forge into its repo and number, or undefined when it is not one of this forge or not in one of
+   * `allowedPaths`. SECURITY BOUNDARY: the address comes from the agent, so a project outside `allowedPaths` must be refused before any lookup of it.
+   */
+  resolveChangeRequestUrl?(url: string, allowedPaths: string[]): Promise<{ repo: RepoRef; number: number } | undefined>;
   /** Added/removed line counts of the change request (cheap to skip: optional). */
   diffStats?(repo: RepoRef, number: number): Promise<DiffStats | undefined>;
   listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;

@@ -40,7 +40,7 @@ export class GitLabProvider implements ForgeProvider {
   }
 
   /** `https://host[/prefix]/group/project/-/merge_requests/12` on this instance -> repo and number. Sub-path instances: the prefix of baseUrl is dropped. */
-  async resolveChangeRequestUrl(url: string, allowedPaths?: string[]): Promise<{ repo: RepoRef; number: number } | undefined> {
+  async resolveChangeRequestUrl(url: string, allowedPaths: string[]): Promise<{ repo: RepoRef; number: number } | undefined> {
     let u: URL; try { u = new URL(url.trim()); } catch { return undefined; }
     const base = new URL(this.baseUrl);
     if (u.host.toLowerCase() !== base.host.toLowerCase()) return undefined;
@@ -48,7 +48,7 @@ export class GitLabProvider implements ForgeProvider {
     if (!m) return undefined;
     const prefix = base.pathname.replace(/^\/|\/$/g, "");
     const path = prefix && m[1]!.startsWith(prefix + "/") ? m[1]!.slice(prefix.length + 1) : m[1]!;
-    if (allowedPaths && !allowedPaths.some((a) => a.toLowerCase() === path.toLowerCase())) return undefined; // before any lookup of a project that is not allowed
+    if (!allowedPaths.some((a) => a.toLowerCase() === path.toLowerCase())) return undefined; // before any lookup of a project that is not allowed
     const repo = await this.findRepo(path);
     return repo ? { repo, number: Number(m[2]) } : undefined;
   }
