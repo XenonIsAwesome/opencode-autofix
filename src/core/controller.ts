@@ -54,10 +54,13 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
+
+/** Thrown while restoring a saved added MR that is merged or closed by now. */
+class EndedError extends Error { constructor() { super("merge request ended"); } }
 
 /** A UI that asked for the summary within this window keeps view-only polling alive for a session whose autofix is off. */
 const VIEW_TTL_MS = 120_000;
@@ -80,12 +83,20 @@ export class Controller {
     const res = await this.d.resolve(s.dir);
     if (res.ok && this.d.persist.getToggle(id, res.branchKey)) await this.enable(id);
   }
+  /** Once per session (a second call must not re-add what is there). A saved MR that has ended meanwhile is not brought back and is dropped from the saved list. */
   private async restoreExtras(s: Sess) {
-    for (const x of this.d.persist.getExtras?.(s.id) ?? []) {
-      try { const res = await this.d.resolve(s.dir); if (!res.ok) return; const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (repo) await this.addUnit(s, res, repo, x.number); }
-      catch (e) { this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+    if (s.extrasRestored || !this.d.persist.getExtras?.(s.id).length) return;
+    const res = await this.d.resolve(s.dir);
+    if (!res.ok || s.extrasRestored) return; // not reachable now: the next call tries again
+    s.extrasRestored = true;
+    const saved = this.d.persist.getExtras!(s.id); const ended = new Set<number>();
+    for (const x of saved) {
+      try { const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (repo) await this.addUnit(s, res, repo, x.number, true); }
+      catch (e) { if (e instanceof EndedError) ended.add(x.number); else this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
     }
+    if (ended.size) this.d.persist.setExtras?.(s.id, saved.filter((x) => !ended.has(x.number)));
   }
+  private saveExtras(root: Sess) { this.d.persist.setExtras?.(root.id, root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! }))); }
   dirOf(id: string): string { return this.sess(id).dir; }
   private newSess(id: string, dir: string): Sess {
     return { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false, extras: [] };
@@ -153,7 +164,7 @@ export class Controller {
       repo = found.repo; number = found.number;
     }
     const unit = await this.addUnit(root, res, repo, number);
-    this.d.persist.setExtras?.(id, root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! })));
+    this.saveExtras(root);
     this.emit(root);
     return { number, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
   }
@@ -163,16 +174,23 @@ export class Controller {
     const i = root.extras.findIndex((x) => x.pinned === number);
     if (i < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
     const [x] = root.extras.splice(i, 1); this.stop(x!);
-    this.d.persist.setExtras?.(id, root.extras.map((e) => ({ path: e.pinnedRepo!.path, number: e.pinned! })));
+    this.saveExtras(root);
     this.emit(root);
   }
-  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number): Promise<Sess> {
+  /**
+   * Only merge requests of this session's own project (or the upstream project of a fork) can be added: the agent's tools act with the user's
+   * token, and a prompt-injected comment or log must not be able to point them at an unrelated project. A number identifies a merge request
+   * in the session, so a number that is already taken is refused (tools and /autofix remove take only the number).
+   */
+  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
+    if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new Error(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
     const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is already watched in this session`);
+    if (this.units(root).some((u) => u.mrKey === key || u.pinned === number || u.cr?.number === number)) throw new Error(`MR !${number} is already watched in this session (or another watched merge request has that number)`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
     catch (e) { throw new Error(e instanceof HttpError && e.status === 404 ? `merge request !${number} not found in ${repo.path}` : `could not read merge request !${number}: ${(e as any)?.message ?? e}`); }
+    if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
     u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
     await this.detect(u);
@@ -334,7 +352,11 @@ export class Controller {
     if (!batch) return;
     // Merged or closed: switch off and tell the user; nothing goes to the agent.
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
-    if (done && s.owner) { this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "warning", (done as any).text); this.emit(s); return; } // an added MR ended: stop watching it, the session keeps going
+    if (done && s.owner) { // an added MR ended: tell the user, drop it from the list and from what is saved; the session keeps going
+      const o = s.owner; this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off";
+      o.extras.splice(o.extras.indexOf(s), 1); this.saveExtras(o);
+      this.d.host.notify(s.id, "warning", (done as any).text); this.emit(o); return;
+    }
     if (done) { this.persistMr(s); this.disable(s.id, (done as any).text); this.d.host.notify(s.id, "warning", (done as any).text); return; }
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;

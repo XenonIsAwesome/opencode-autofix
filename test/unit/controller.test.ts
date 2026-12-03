@@ -337,22 +337,41 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       c.attach("s1", "/x"); await c.track("s1", 99);
       expect(c.report("s1").added).toEqual([{ number: 99, title: "other", url: "http://mr/99" }]);
     });
+    test("only the session's own project can be added, and a number only once", async () => {
+      const { w, c } = two();
+      (w.provider as any).resolveChangeRequestUrl = async (u: string) => ({ repo: { host: "h", path: "other/private" }, number: Number(u.split("/").pop()) });
+      c.attach("s1", "/x"); await c.enable("s1");
+      await expect(c.track("s1", "http://x/other/private/-/merge_requests/3")).rejects.toThrow("only merge requests of this project");
+      expect(c.view("s1").mrs).toBeUndefined();
+      (w.provider as any).resolveChangeRequestUrl = async () => ({ repo, number: 56 });
+      await expect(c.track("s1", "http://x/g/p/-/merge_requests/56")).rejects.toThrow("already watched"); // the branch's own number
+    });
+    test("restore is once per session, and a saved MR that ended is not brought back", async () => {
+      const saved: any = { s1: [{ path: "g/p", number: 99 }] };
+      const { w, c } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      let warned = 0; ((c as any).d.host).log = (l: string) => { if (l === "warn") warned++; };
+      c.attach("s1", "/x"); await c.restore("s1"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras).toHaveLength(1); expect(warned).toBe(0); // the second call did not try to add it again
+      const again = two({ persist: (c as any).d.persist });
+      again.c.attach("s2", "/x"); saved.s2 = [{ path: "g/p", number: 99 }]; again.w.other.state = "merged"; await again.c.restore("s2");
+      expect((again.c as any).s.get("s2").extras).toHaveLength(0); expect(saved.s2).toEqual([]);
+    });
     test("an address is resolved by the forge", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);
       c.attach("s1", "/x"); await c.enable("s1");
       expect((await c.track("s1", "http://mr/99")).number).toBe(99);
     });
-    test("untrack stops watching it; an MR that ended stops being watched but the session keeps going", async () => {
-      const { w, c, notes } = two();
+    test("an MR that ended is dropped, saved or not; the session keeps going", async () => {
+      const saved: any = {};
+      const { w, c, notes } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
       c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
       w.other.state = "merged"; w.other.updatedAt = "ou2";
       await (c as any).tick((c as any).s.get("s1").extras[0]);
       expect(c.report("s1").enabled).toBe(true);
       expect(notes.some((n) => n.includes("merged"))).toBe(true);
-      expect(c.view("s1").mrs?.find((e) => e.mr.number === 99)?.mr.state).toBe("merged"); // still listed
-      c.untrack("s1", 99);
-      expect(c.view("s1").mrs).toBeUndefined();
+      expect(c.view("s1").mrs).toBeUndefined(); // dropped from the list ...
+      expect(saved.s1 ?? []).toEqual([]); // ... and from what is saved
       expect(() => c.untrack("s1", 99)).toThrow("not one of");
     });
     test("added MRs survive a restart and are switched on and off with the session", async () => {
