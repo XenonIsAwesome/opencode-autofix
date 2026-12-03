@@ -54,7 +54,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that could not be restored now (not ended): kept in the saved list, tried again after a restart */ unrestored?: { path: string; number: number }[]; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: { path: string; number: number }[]; retrying?: boolean; restoreNotified?: boolean; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -85,18 +85,44 @@ export class Controller {
   }
   /** Once per session (a second call must not re-add what is there). A saved MR that has ended meanwhile is not brought back and is dropped from the saved list. */
   private async restoreExtras(s: Sess) {
-    if (s.extrasRestored || !this.d.persist.getExtras?.(s.id).length) return;
+    if (s.extrasRestored) { await this.retryUnrestored(s); return; }
+    const saved = this.d.persist.getExtras?.(s.id) ?? [];
+    if (!saved.length) return;
     const res = await this.d.resolve(s.dir);
     if (!res.ok || s.extrasRestored) return; // not reachable now: the next call tries again
     s.extrasRestored = true;
     // The branch's own MR first: for a fork it lives in the upstream project, which is then a project an added MR may be in.
     if (!s.cr) await this.detect(s);
-    const saved = this.d.persist.getExtras!(s.id); const ended = new Set<number>(); s.unrestored = [];
-    for (const x of saved) {
-      try { const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path); if (!repo) throw new Error(`project ${x.path} not found`); await this.addUnit(s, res, repo, x.number, true); }
-      catch (e) { if (e instanceof EndedError) ended.add(x.number); else { s.unrestored.push(x); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); } }
-    }
-    if (ended.size) this.saveExtras(s);
+    s.unrestored = [...saved];
+    await this.retryUnrestored(s, res);
+  }
+  /**
+   * Bring back the saved added MRs that are not there yet: right after a restart, then on later restore/enable calls and every few polls.
+   * One that ended meanwhile is dropped from the saved list; one that fails for another reason (network, 5xx) stays saved, is retried,
+   * and the user is told once that it is missing.
+   */
+  private async retryUnrestored(s: Sess, known?: Resolved) {
+    if (!s.unrestored?.length || s.retrying) return;
+    s.retrying = true;
+    try {
+      const res = known ?? await this.d.resolve(s.dir);
+      if (!res.ok) return;
+      const done = new Set<number>(); const failed: string[] = []; let ended = false;
+      for (const x of [...s.unrestored]) {
+        try {
+          const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
+          if (!repo) throw new Error(`project ${x.path} not found`);
+          await this.addUnit(s, res, repo, x.number, true); done.add(x.number);
+        } catch (e) {
+          if (e instanceof EndedError) { done.add(x.number); ended = true; }
+          else { failed.push(`!${x.number}`); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+        }
+      }
+      s.unrestored = s.unrestored.filter((x) => !done.has(x.number));
+      if (ended) this.saveExtras(s);
+      if (done.size) this.emit(s);
+      if (failed.length && !s.restoreNotified) { s.restoreNotified = true; this.d.host.notify(s.id, "warning", `Could not restore the saved merge request${failed.length > 1 ? "s" : ""} ${failed.join(", ")} yet; autofix keeps trying.`); }
+    } finally { s.retrying = false; }
   }
   /** The live added MRs, plus the saved ones that could not be restored just now (so a failed restore never silently drops them). */
   private saveExtras(root: Sess) {
@@ -125,7 +151,8 @@ export class Controller {
     // A newer session takes over an MR that another session in this process is watching.
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
-    for (const x of s.extras) { x.enabled = true; x.abort = new AbortController(); await this.detect(x); if (this.d.autoStart) this.schedule(x, 0); }
+    await this.retryUnrestored(s); // a saved MR that was missing at restart
+        for (const x of s.extras) { x.enabled = true; x.abort = new AbortController(); await this.detect(x); if (this.d.autoStart) this.schedule(x, 0); }
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
     return s.status;
@@ -182,7 +209,7 @@ export class Controller {
     const root = this.sess(id);
     const i = root.extras.findIndex((x) => x.pinned === number);
     if (i < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
-    const [x] = root.extras.splice(i, 1); this.stop(x!);
+    const [x] = root.extras.splice(i, 1); this.stop(x!); x!.enabled = false;
     this.saveExtras(root);
     this.emit(root);
   }
@@ -258,6 +285,7 @@ export class Controller {
       s.ticks++;
       // The user may have switched branches: re-resolve now and then and follow the new branch (and its remembered toggle).
       if (s.cr && s.res && s.ticks % 6 === 0 && !s.owner) await this.followBranch(s);
+      if (!s.owner && s.unrestored?.length && s.ticks % 6 === 3) await this.retryUnrestored(s);
       if (!s.cr || !s.res || s.status === "other-instance" || s.status === "unmapped" || s.status === "no-git" || s.status === "not-authenticated") await this.detect(s);
       if (!s.cr || !s.res || !s.mrKey) return;
       if (this.d.lock && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
@@ -355,8 +383,10 @@ export class Controller {
   }
 
   // ---------- delivery ----------
+  /** An added MR that was removed (untrack, or ended) while a flush of it was in flight must deliver nothing. */
+  private gone(s: Sess): boolean { return !!s.owner && !s.owner.extras.includes(s); }
   private async flush(s: Sess) {
-    if (!s.enabled || !s.cr || !s.mrKey) return;
+    if (!s.enabled || !s.cr || !s.mrKey || this.gone(s)) return;
     // In "needs you" only the failure that hit the cap is held back: a pass, a different failure, threads and conflicts still flow.
     // A thread a human resolved while the event waited must not be delivered: re-check right before sending.
     const resolvedThreads = new Set<string>();
@@ -365,6 +395,7 @@ export class Controller {
       catch (e) { this.d.host.log("warn", `thread re-check failed: ${e}`); }
     }
     const cur = { headSha: s.cr.headSha, pipelineId: s.pipelineId, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
+    if (this.gone(s)) return; // removed while the thread re-check was in flight
     const batch = s.queue.take(this.free(s), cur);
     if (!batch) return;
     // Reserve the session right away, before any await below: another unit of this session that flushes meanwhile must see it busy, not deliver a second prompt.
@@ -395,7 +426,7 @@ export class Controller {
     }
     if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
-    if (!toSend.length) { s.working = false; return; }
+    if (!toSend.length || this.gone(s)) { s.working = false; return; } // nothing to send, or removed while the needs-you comment was in flight
     const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: s.cr.number } : undefined });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }

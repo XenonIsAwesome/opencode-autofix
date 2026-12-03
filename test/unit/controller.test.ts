@@ -395,6 +395,34 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
       expect(saved.s1).toEqual([{ path: "gone/proj", number: 7 }]); // ... and keeps the one that could not be restored
     });
+    test("a saved MR that fails to restore for a transient reason is retried, and the user is told once", async () => {
+      const saved: any = { s1: [{ path: "g/p", number: 99 }] };
+      const { w, c, notes } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      const get = (w.provider as any).getChangeRequest; w.down = true;
+      (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && w.down) throw new Error("502 bad gateway"); return get(r, n); };
+      c.attach("s1", "/x"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras).toHaveLength(0);
+      expect(notes.filter((n) => n.includes("Could not restore"))).toHaveLength(1); // not silently absent
+      await c.restore("s1"); expect(notes.filter((n) => n.includes("Could not restore"))).toHaveLength(1); // still down: tried again, not announced again
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]); // and still saved
+      w.down = false; await c.restore("s1"); // the forge is back
+      expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]);
+      await c.restore("s1"); expect((c as any).s.get("s1").extras).toHaveLength(1); // no duplicate
+    });
+    test("an MR removed while its flush is in flight delivers nothing", async () => {
+      const { w, c, delivered } = two();
+      w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const root = (c as any).s.get("s1"); const extra = root.extras[0];
+      c.setIdle("s1", false); await (c as any).tick(extra); // the added MR has events queued (a failed pipeline and a thread)
+      expect(extra.queue.hasThreadEvents()).toBe(true);
+      const list = (w.provider as any).listThreads; (w.provider as any).listThreads = async () => { await new Promise((r) => setTimeout(r, 20)); return list(); };
+      root.idle = true;
+      const flushing = (c as any).flush(extra); // waits in the thread re-check ...
+      c.untrack("s1", 99); // ... and the user removes the MR meanwhile
+      await flushing;
+      expect(delivered).toHaveLength(0); expect(extra.working).toBe(false);
+    });
     test("an address is resolved by the forge", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);

@@ -121,7 +121,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
             <div class="af-card" data-testid="autofix-mr-card" data-mr={mr().number}>
               <div class="af-col" title={`merge request ${mrIcon(mr().state).label}`}><MrGlyph state={mr().state} /></div>
               <div style={{ "min-width": "0" }}>
-                <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }}>{mr().title}</a>
+                <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }} on:auxclick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open(mr().url); }}>{mr().title}</a>
                 <div class="af-meta">
                   <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
                   <span>#{mr().number}</span>
