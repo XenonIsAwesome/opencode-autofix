@@ -54,7 +54,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -146,7 +146,10 @@ export class Controller {
     const s = this.s.get(id); if (!s) return;
     s.idle = idle;
     this.emit(s);
-    if (idle) for (const u of this.units(s)) { if (u.working) { u.working = false; if (u.status === "working") u.status = "watching"; } void this.flush(u); }
+    if (!idle) return;
+    // Clear every unit's busy flag first: a unit that flushes while a sibling still counts as working would see the session as busy.
+    for (const u of this.units(s)) if (u.working) { u.working = false; if (u.status === "working") u.status = "watching"; }
+    for (const u of this.units(s)) void this.flush(u);
   }
 
   // ---------- merge requests added by the agent ----------
@@ -184,6 +187,13 @@ export class Controller {
    */
   private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
     if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new Error(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
+    // Reserve the number before the first await: the agent may issue several add calls at once, and each must see the others.
+    const adding = (root.adding ??= new Set<number>());
+    if (adding.has(number)) throw new Error(`MR !${number} is already being added to this session`);
+    adding.add(number);
+    try { return await this.addUnitReserved(root, res, repo, number, restoring); } finally { adding.delete(number); }
+  }
+  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean): Promise<Sess> {
     const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
     if (this.units(root).some((u) => u.mrKey === key || u.pinned === number || u.cr?.number === number)) throw new Error(`MR !${number} is already watched in this session (or another watched merge request has that number)`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
@@ -350,14 +360,16 @@ export class Controller {
     const cur = { headSha: s.cr.headSha, pipelineId: s.pipelineId, resolvedThreads, latestPipelinePassedForHead: s.pipelineStatus === "success" };
     const batch = s.queue.take(this.free(s), cur);
     if (!batch) return;
+    // Reserve the session right away, before any await below: another unit of this session that flushes meanwhile must see it busy, not deliver a second prompt.
+    s.working = true;
     // Merged or closed: switch off and tell the user; nothing goes to the agent.
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
     if (done && s.owner) { // an added MR ended: tell the user, drop it from the list and from what is saved; the session keeps going
       const o = s.owner; this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off";
-      o.extras.splice(o.extras.indexOf(s), 1); this.saveExtras(o);
+      o.extras.splice(o.extras.indexOf(s), 1); this.saveExtras(o); s.working = false;
       this.d.host.notify(s.id, "warning", (done as any).text); this.emit(o); return;
     }
-    if (done) { this.persistMr(s); this.disable(s.id, (done as any).text); this.d.host.notify(s.id, "warning", (done as any).text); return; }
+    if (done) { s.working = false; this.persistMr(s); this.disable(s.id, (done as any).text); this.d.host.notify(s.id, "warning", (done as any).text); return; }
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;
     if (failed) {
@@ -376,7 +388,7 @@ export class Controller {
     }
     if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
-    if (!toSend.length) return;
+    if (!toSend.length) { s.working = false; return; }
     const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: s.cr.number } : undefined });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }

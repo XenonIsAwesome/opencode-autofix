@@ -356,6 +356,35 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       again.c.attach("s2", "/x"); saved.s2 = [{ path: "g/p", number: 99 }]; again.w.other.state = "merged"; await again.c.restore("s2");
       expect((again.c as any).s.get("s2").extras).toHaveLength(0); expect(saved.s2).toEqual([]);
     });
+    test("two simultaneous adds of the same MR make one unit", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      const r = await Promise.allSettled([c.track("s1", 99), c.track("s1", "!99"), c.track("s1", 99)]);
+      expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+      expect((c as any).s.get("s1").extras).toHaveLength(1);
+      expect((await c.track("s1", 99).catch((e) => e.message))).toContain("already watched");
+    });
+    test("two units of a session never deliver at the same time, even while one awaits its needs-you comment", async () => {
+      const { w, c, delivered } = two({ maxAttempts: 0 });
+      // The branch's MR: a failed pipeline (hits the cap at once: a slow comment is posted) plus a review thread. The added MR: a conflict.
+      w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "p1" }];
+      w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+      w.other.hasConflicts = true; w.otherPipes = [];
+      const post = (w.provider as any).postComment; let busyWhilePosting: boolean | undefined;
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const root = (c as any).s.get("s1");
+      (w.provider as any).postComment = async (...a: any[]) => { busyWhilePosting = !(c as any).free(root); await new Promise((r) => setTimeout(r, 30)); return post(...a); };
+      c.setIdle("s1", false); // the agent is busy: both units queue their events
+      await (c as any).tick(root); await (c as any).tick(root.extras[0]);
+      expect(delivered).toHaveLength(0);
+      root.idle = true; // idle now, and both units flush at the same moment (as on enable or setIdle)
+      await Promise.all([(c as any).flush(root), (c as any).flush(root.extras[0])]);
+      expect(busyWhilePosting).toBe(true); // while the first unit awaits (its batch is taken, not yet delivered) the session already counts as busy
+      expect(delivered).toHaveLength(1); // the second unit waits: the first one is mid-hand-over
+      c.setIdle("s1", false); c.setIdle("s1", true);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(delivered).toHaveLength(2); // and goes out when the agent is idle again
+    });
     test("an address is resolved by the forge", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);
