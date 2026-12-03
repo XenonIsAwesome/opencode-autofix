@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon } from "../../src/ui/model";
+import { bucketLook, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon } from "../../src/ui/model";
 
 describe("sidebar presentation rules", () => {
   test("MR icon color: open green, merged purple, closed red, and the shapes differ", () => {
@@ -9,12 +9,18 @@ describe("sidebar presentation rules", () => {
     expect(new Set(["open", "merged", "closed"].map((s) => mrIcon(s as any).tui)).size).toBe(3);
   });
   test("CI indicator states match the request", () => {
-    expect(ciLook("unknown")).toEqual({ color: COLORS.gray, hollow: true, breathing: false });
-    expect(ciLook("running")).toEqual({ color: COLORS.blue, hollow: false, breathing: true });
-    expect(ciLook("stuck")).toEqual({ color: COLORS.yellow, hollow: false, breathing: false });
-    expect(ciLook("running-failing")).toEqual({ color: COLORS.red, hollow: false, breathing: true });
-    expect(ciLook("failed")).toEqual({ color: COLORS.red, hollow: false, breathing: false });
-    expect(ciLook("passed")).toEqual({ color: COLORS.green, hollow: false, breathing: false });
+    expect(ciLook("unknown")).toEqual({ color: COLORS.gray, hollow: true, breathing: false, icon: "dot" });
+    expect(ciLook("running")).toEqual({ color: COLORS.blue, hollow: false, breathing: true, icon: "dot" });
+    expect(ciLook("stuck")).toEqual({ color: COLORS.yellow, hollow: false, breathing: false, icon: "dot" });
+    expect(ciLook("running-failing")).toEqual({ color: COLORS.red, hollow: false, breathing: true, icon: "dot" });
+    expect(ciLook("failed")).toEqual({ color: COLORS.red, hollow: false, breathing: false, icon: "fail" }); // static red = the fail icon
+    expect(ciLook("passed")).toEqual({ color: COLORS.green, hollow: false, breathing: false, icon: "pass" }); // static green = the pass icon
+  });
+  test("the checks panel buckets use the same color logic as the indicator", () => {
+    expect(bucketLook("inProgress")).toEqual(ciLook("running")); // blue, breathing
+    expect(bucketLook("passed")).toEqual(ciLook("passed"));
+    expect(bucketLook("failed")).toEqual(ciLook("failed"));
+    expect(bucketLook("skipped").hollow).toBe(true);
   });
 });
 

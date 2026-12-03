@@ -50,8 +50,8 @@ describe("TUI MR section", () => {
     const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 6 });
     await tick(); await t.renderOnce();
     const f = t.captureCharFrame().split("\n");
-    const y = f.findIndex((l) => l.includes("●")); expect(y).toBeGreaterThanOrEqual(0);
-    await t.mockMouse.click(f[y]!.indexOf("●"), y); await tick();
+    const y = f.findIndex((l) => l.includes("✗")); expect(y).toBeGreaterThanOrEqual(0); // a finished, failed pipeline shows the fail icon
+    await t.mockMouse.click(f[y]!.indexOf("✗"), y); await tick();
     expect(dialogs).toHaveLength(1);
     expect(dialogs[0].title).toContain("14 in progress, 3 passed, 2 skipped");
     expect(dialogs[0].options.map((o: any) => o.title)).toEqual(["✗ e2e (2.0.0)", "✗ build", "Open pipeline"]);
@@ -65,5 +65,13 @@ describe("TUI MR section", () => {
     const y = f.findIndex((l) => l.includes("···"));
     await t.mockMouse.click(f[y]!.indexOf("···"), y); await tick();
     expect(dialogs[0].title).toBe("MR !75");
+  });
+  test("the indicator glyph follows the state: pass icon, fail icon, dot while running", async () => {
+    for (const [ci, glyph] of [["passed", "✓"], ["failed", "✗"], ["running", "●"], ["running-failing", "●"], ["unknown", "○"]] as const) {
+      const { c } = ctx(sum({ ci }));
+      const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 6 });
+      await tick(); await t.renderOnce();
+      expect(t.captureCharFrame()).toContain(glyph);
+    }
   });
 });

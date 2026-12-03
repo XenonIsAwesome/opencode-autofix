@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The CI indicator shows a check icon when the pipeline passed and a cross icon when it failed (a dot while running, stuck or unknown; ✓ and ✗ in the TUI). The checks panel uses the same colors: in progress is blue and breathing, passed green with the check icon, failed red with the cross icon, skipped hollow gray, allowed to fail hollow yellow.
 - CI indicator details: click the CI circle (desktop: a "Checks" popover, TUI: a panel like the one the dots open) to see the failed jobs by name (click one to open it), the counts of the other jobs, and a button to the pipeline. The title of the merge request is a link to it (desktop and TUI). Desktop: right click anywhere on the merge request panel opens the context menu.
 - Several merge requests per session: the agent can add merge requests to the conversation with `autofix_add_mr` (number or address) and drop them with `autofix_remove_mr`. Each is shown in the panel and watched like the branch's own (CI failures, review threads, conflicts reach the agent); the other `autofix_*` tools take an optional `mr` to act on one. They survive a restart.
 - The CI indicator shows the pipeline of the merge request (the forge head pipeline, else the newest MR pipeline), not the pipeline whose commit equals the branch head; merged-results and merge-request pipelines run on another commit and used to show as unknown. The agent follows the same pipeline: failures of the MR pipeline are delivered whichever commit it ran on, and a failure goes stale when the MR has a newer pipeline.

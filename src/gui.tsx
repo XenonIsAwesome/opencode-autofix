@@ -4,7 +4,7 @@
 import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
 import type { Summary } from "./core/view";
 
 export const CSS = `
@@ -31,10 +31,9 @@ export const CSS = `
 .af-pop-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .af-pop-count{color:var(--text-weak,#8b949e);font-variant-numeric:tabular-nums}
 .af-pop-foot{padding:8px 8px 4px;color:var(--text-weak,#8b949e);font-size:12px}
-.af-dot{width:8px;height:8px;margin:0 3px;border-radius:50%;box-sizing:border-box;background:${COLORS.gray}}
-.af-dot.hollow{background:transparent;border:1.5px solid ${COLORS.gray}}
 .af-ci{width:10px;height:10px;border-radius:50%;box-sizing:border-box}
 .af-ci.hollow{border:2px solid ${COLORS.gray}}
+.af-glyph{display:grid;place-items:center;width:14px;height:14px}
 .af-ci.breathe{animation:af-breathe 1.6s ease-in-out infinite}
 @keyframes af-breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.8)}}
 .af-menu{position:absolute;z-index:50;min-width:190px;padding:4px;border-radius:8px;background:var(--surface-raised-stronger-non-alpha,#fff);border:1px solid rgba(127,127,127,.35);box-shadow:0 6px 20px rgba(0,0,0,.25)}
@@ -65,9 +64,16 @@ const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentCo
 type Pop = { kind: "menu" | "ci"; mr: number; x: number; y: number };
 const ExtIcon = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>;
 const Arrow = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" /></svg>;
-const FailIcon = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke={COLORS.red} stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" /></svg>;
-const PassIcon = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke={COLORS.green} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.3 8.2l1.9 1.9 3.5-3.7" /></svg>;
-const rowIcon = (k: string) => (k === "passed" ? <PassIcon /> : <span class="af-dot" classList={{ hollow: k !== "inProgress" }} />);
+const FailIcon = (p: { size?: number }) => <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 16 16" fill="none" stroke={COLORS.red} stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" /></svg>;
+const PassIcon = (p: { size?: number }) => <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 16 16" fill="none" stroke={COLORS.green} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.3 8.2l1.9 1.9 3.5-3.7" /></svg>;
+/** One status glyph for the indicator and the checks panel, from one look: a dot (hollow, or breathing while it moves), the pass icon or the fail icon. */
+function Status(props: { look: { color: string; hollow: boolean; breathing: boolean; icon: "dot" | "pass" | "fail" }; size?: number; title?: string; ci?: string; testid?: string }) {
+  return (
+    <Show when={props.look.icon === "dot"} fallback={props.look.icon === "pass" ? <PassIcon size={props.size} /> : <FailIcon size={props.size} />}>
+      <span class="af-ci" classList={{ hollow: props.look.hollow, breathe: props.look.breathing }} style={{ background: props.look.hollow ? "transparent" : props.look.color, "border-color": props.look.color }} title={props.title} data-ci={props.ci} data-testid={props.testid} />
+    </Show>
+  );
+}
 
 export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined }) {
   const { ctx } = props;
@@ -124,7 +130,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
               <div class="af-col mid">
                 <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "menu" && pop()!.mr === mr().number) close(); else under(e, "menu", mr().number, 190); }}><Dots /></button>
                 <button type="button" class="af-cibtn" aria-label="Checks" data-testid="autofix-ci-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "ci" && pop()!.mr === mr().number) close(); else under(e, "ci", mr().number, 260); }}>
-                  <span class="af-ci" classList={{ hollow: look().hollow, breathe: look().breathing }} style={{ background: look().hollow ? "transparent" : look().color }} title={entry.ciLabel} data-ci={entry.ci} data-testid="autofix-ci" />
+                  <span class="af-glyph" title={entry.ciLabel} data-ci={entry.ci} data-testid="autofix-ci"><Status look={look()} size={16} /></span>
                 </button>
               </div>
             </div>
@@ -151,9 +157,9 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
               </div>
               <Show when={!view().failed.length && !view().rows.length}><div class="af-pop-row weak">{current()!.ciLabel}</div></Show>
               <For each={view().failed}>{(j) => (
-                <button type="button" class="af-pop-row link" data-testid="autofix-failed-job" on:click={() => { if (j.url) open(j.url); }}><FailIcon /><span class="af-pop-name">{j.name}</span><Arrow /></button>
+                <button type="button" class="af-pop-row link" data-testid="autofix-failed-job" on:click={() => { if (j.url) open(j.url); }}><span class="af-glyph"><Status look={bucketLook("failed")} /></span><span class="af-pop-name">{j.name}</span><Arrow /></button>
               )}</For>
-              <For each={view().rows}>{(r) => <div class="af-pop-row" data-testid="autofix-ci-row">{rowIcon(r.kind)}<span class="af-pop-name">{r.label}</span><span class="af-pop-count">{r.count}</span></div>}</For>
+              <For each={view().rows}>{(r) => <div class="af-pop-row" data-testid="autofix-ci-row"><span class="af-glyph"><Status look={bucketLook(r.kind)} /></span><span class="af-pop-name">{r.label}</span><span class="af-pop-count">{r.count}</span></div>}</For>
               <Show when={view().summary}><div class="af-pop-foot">{view().summary}</div></Show>
             </div>
           );

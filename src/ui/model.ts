@@ -9,15 +9,27 @@ export const mrIcon = (state: MrView["state"]) => ({
   closed: { color: COLORS.red, label: "closed", tui: "⊗" },
 })[state];
 
-/** unknown: hollow gray; running: blue, breathing; stuck: static yellow; running-failing: red, breathing; failed: static red; passed: static green. */
-export const ciLook = (ci: CiState): { color: string; hollow: boolean; breathing: boolean } => ({
-  unknown: { color: COLORS.gray, hollow: true, breathing: false },
-  running: { color: COLORS.blue, hollow: false, breathing: true },
-  stuck: { color: COLORS.yellow, hollow: false, breathing: false },
-  "running-failing": { color: COLORS.red, hollow: false, breathing: true },
-  failed: { color: COLORS.red, hollow: false, breathing: false },
-  passed: { color: COLORS.green, hollow: false, breathing: false },
-})[ci];
+/**
+ * unknown: hollow gray; running: blue, breathing; stuck: static yellow; running-failing: red, breathing; failed: static red, fail icon; passed: static green, pass icon.
+ * A finished pipeline shows the check / cross icon instead of a dot; anything still moving or undecided stays a dot.
+ */
+export interface Look { color: string; hollow: boolean; breathing: boolean; icon: "dot" | "pass" | "fail" }
+const CI_LOOKS: Record<CiState, Look> = {
+  unknown: { color: COLORS.gray, hollow: true, breathing: false, icon: "dot" },
+  running: { color: COLORS.blue, hollow: false, breathing: true, icon: "dot" },
+  stuck: { color: COLORS.yellow, hollow: false, breathing: false, icon: "dot" },
+  "running-failing": { color: COLORS.red, hollow: false, breathing: true, icon: "dot" },
+  failed: { color: COLORS.red, hollow: false, breathing: false, icon: "fail" },
+  passed: { color: COLORS.green, hollow: false, breathing: false, icon: "pass" },
+};
+export const ciLook = (ci: CiState): Look => CI_LOOKS[ci];
+
+/** The same color logic for the job buckets of the checks panel: in progress = blue breathing, passed = green (pass icon), failed = red (fail icon), skipped = hollow gray, allowed to fail = hollow yellow. */
+export const bucketLook = (k: "inProgress" | "passed" | "failed" | "skipped" | "allowedToFail"): Look => ({
+  inProgress: ciLook("running"), passed: ciLook("passed"), failed: ciLook("failed"),
+  skipped: { color: COLORS.gray, hollow: true, breathing: false, icon: "dot" },
+  allowedToFail: { color: COLORS.yellow, hollow: true, breathing: false, icon: "dot" },
+} satisfies Record<string, Look>)[k];
 
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);
 
