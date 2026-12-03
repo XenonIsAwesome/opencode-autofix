@@ -37,7 +37,7 @@ export async function loginOAuth(host: string, d: AuthDeps, show: (msg: string) 
   const cfg = d.getConfig(); const base = baseFor(cfg, host);
   const clientId = opts.clientId ?? settingsFor(cfg, host)?.oauthClientId;
   if (!clientId) throw new Error(`No OAuth client ID for ${host}. Register a public application with scope "api" (see docs/AUTH.md) and set hosts.${host}.oauthClientId.`);
-  let tokens;
+  let tokens: Awaited<ReturnType<typeof exchangeCode>>;
   if (opts.device) {
     const dv = await deviceStart(base, clientId);
     show(`Open ${dv.verification_uri_complete ?? dv.verification_uri} and enter the code ${dv.user_code}.`);

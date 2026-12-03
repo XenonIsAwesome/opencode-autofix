@@ -7,9 +7,13 @@
   "scripts": {
     "test": "bun test test/unit",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build"
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build",
+    "lint": "biome lint . --diagnostic-level=error",
+    "smoke": "bun scripts/smoke-bundle.ts",
+    "traceability": "bun scripts/check-traceability.ts"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@opencode/plugin": "^2.4.3",
     "@opentui/core": "^0.9.9",
     "@opentui/solid": "^0.9.9",

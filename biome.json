@@ -1,0 +1,10 @@
+{
+  "files": { "includes": ["src/**", "test/**", "scripts/**/*.ts", "vite.config.ts"] },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": { "enabled": true, "rules": { "recommended": true } },
+  "overrides": [
+    { "includes": ["test/**"], "linter": { "rules": { "suspicious": { "noAssignInExpressions": "off", "useIterableCallbackReturn": "off" } } } },
+    { "includes": ["src/tui.tsx"], "linter": { "rules": { "a11y": { "noStaticElementInteractions": "off" } } } }
+  ]
+}

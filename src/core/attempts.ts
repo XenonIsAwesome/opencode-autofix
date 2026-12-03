@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 
 export function normalizeLog(line: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI colour escapes is the point
   return line.replace(/\x1b\[[0-9;]*m/g, "").replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?Z?/g, "").replace(/\b\d+(\.\d+)?s\b/g, "").replace(/\b[0-9a-f]{7,40}\b/g, "").trim();
 }
 export function fingerprint(jobs: { name: string; logTail: string }[]): string {

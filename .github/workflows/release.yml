@@ -48,14 +48,23 @@ jobs:
         with:
           name: release-assets
           path: release/
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      opencode: ${{ steps.m.outputs.opencode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: echo "opencode=$(scripts/matrix.sh opencode ends)" >> "$GITHUB_OUTPUT" # the oldest and the newest tested opencode
   verify:
-    needs: build
+    needs: [build, matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
-        opencode: ["2.0.0", "2.4.3"]
+        opencode: ${{ fromJSON(needs.matrix.outputs.opencode) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -75,6 +84,10 @@ jobs:
           echo "OPENCODE_BIN=$RUNNER_TEMP/oc/node_modules/.bin/opencode" >> "$GITHUB_ENV"
       - name: Install each artifact with outside network blocked, check /autofix status
         run: scripts/netns.sh env OPENCODE_BIN="$OPENCODE_BIN" bun test test/e2e/install
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "release verify: opencode ${{ matrix.opencode }}" "${{ job.status }}" "check=install of each artifact with the outside network blocked"
   publish:
     needs: [build, verify]
     if: github.event_name == 'push'

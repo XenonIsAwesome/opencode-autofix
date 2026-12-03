@@ -23,6 +23,10 @@ jobs:
         shell: bash
         run: scripts/canary.sh 2>&1 | tee canary.log
         continue-on-error: true
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "canary: newest stable and pre-release opencode" "${{ steps.run.outcome }}" "log=see the canary-log artifact"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

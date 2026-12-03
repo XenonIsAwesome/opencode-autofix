@@ -10,7 +10,7 @@ let bad = 0;
 for (const s of sections) {
   const tests = rows.get(s.n);
   if (!tests || !tests.trim() || /^\s*(none|-|)\s*$/i.test(tests)) { console.error(`section ${s.n} (${s.title}) has no test entry`); bad++; continue; }
-  for (const f of tests.match(/[\w./-]+\.(?:test\.ts|sh|ts)/g) ?? []) if (!existsSync(f)) { console.error(`section ${s.n}: ${f} does not exist`); bad++; }
+  for (const f of tests.match(/[\w./-]+\.(?:test\.tsx?|sh|tsx?)(?![\w])/g) ?? []) if (!existsSync(f)) { console.error(`section ${s.n}: ${f} does not exist`); bad++; }
 }
 console.log(`${sections.length} sections checked, ${bad} problem(s)`);
 process.exit(bad ? 1 : 0);

@@ -77,14 +77,14 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
               </div>
             </div>
             <div class="af-col mid">
-              <button class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); setMenu(!menu()); }}><Dots /></button>
+              <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); setMenu(!menu()); }}><Dots /></button>
               <span class="af-ci" classList={{ hollow: look().hollow, breathe: look().breathing }} style={{ background: look().hollow ? "transparent" : look().color }} title={sum()!.ciLabel} data-ci={sum()!.ci} data-testid="autofix-ci" />
             </div>
             <Show when={menu()}>
               <div class="af-menu" role="menu" on:click={(e: MouseEvent) => e.stopPropagation()}>
-                <button class="af-item" role="menuitem" on:click={() => { ctx.system.openExternal(mr().url); close(); }}>Open on GitLab</button>
-                <button class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(mr().url); close(); }}>Copy Link</button>
-                <button class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
+                <button type="button" class="af-item" role="menuitem" on:click={() => { ctx.system.openExternal(mr().url); close(); }}>Open on GitLab</button>
+                <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(mr().url); close(); }}>Copy Link</button>
+                <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
                   <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
                 </button>
               </div>

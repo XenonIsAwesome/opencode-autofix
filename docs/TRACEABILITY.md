@@ -13,7 +13,7 @@ Sections that are process or documentation requirements are covered by a script 
 | 6 | Authentication | test/unit/infra.test.ts, test/unit/auth.test.ts, test/unit/gitlab.test.ts, test/unit/tls-restart.test.ts (private CA), test/gitlab/oauth.int.test.ts, test/gitlab/glab.int.test.ts |
 | 7 | Polling | test/unit/core.test.ts, test/unit/infra.test.ts, test/unit/controller.test.ts, test/unit/tls-restart.test.ts (restart catch-up), test/e2e/resilience.e2e.test.ts (429 Retry-After, outage and recovery) |
 | 8 | Delivering events to the agent | test/unit/detect.test.ts, test/e2e/autofix.e2e.test.ts, test/e2e-real/real.e2e.test.ts |
-| 9 | User experience | test/e2e/autofix.e2e.test.ts (commands); TUI companion src/tui.ts verified by screenshots on 2.0.0 and 2.4.3 (docs/RESEARCH.md); desktop verified by screenshots (no desktop toast/status: GUI plugin not built, see COMPATIBILITY) |
+| 9 | User experience | test/e2e/autofix.e2e.test.ts (commands); test/unit/tui-section.test.tsx and test/unit/ui-model.test.ts (sidebar section); TUI (src/tui.tsx) and desktop panel (src/gui.tsx) verified by screenshots on 2.0.0 and 2.4.3 (docs/img, docs/RESEARCH.md); desktop panel needs opencode 2.4+ and the package folder install (docs/DECISIONS.md D6) |
 | 10 | Config, state and robustness | test/unit/infra.test.ts |
 | 11 | Compatibility and future-proofing | test/e2e/autofix.e2e.test.ts (2.0.0 and 2.4.3), scripts/canary.sh, .github/workflows/canary.yml |
 | 12 | Packaging and distribution | scripts/release-build.sh, test/e2e/install.e2e.test.ts, test/unit/workflows.test.ts, .github/workflows/release.yml (workflows not yet run on GitHub) |

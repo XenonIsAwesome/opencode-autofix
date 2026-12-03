@@ -18,7 +18,10 @@ export class GitLabProvider implements ForgeProvider {
   private me?: { id: number; username: string };
   constructor(private http: Http, readonly baseUrl: string) {}
 
-  private async user() { return (this.me ??= (await this.http.request("GET", "/user")).data); }
+  private async user() {
+    if (!this.me) this.me = (await this.http.request("GET", "/user")).data;
+    return this.me as { id: number; username: string };
+  }
   async currentUser() { return (await this.user()).username as string; }
 
   private async project(repo: RepoRef) {

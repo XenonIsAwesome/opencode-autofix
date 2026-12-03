@@ -1,20 +1,40 @@
 name: e2e
-# Real opencode (TUI-less server mode) + fake GitLab + mock model, on the oldest and newest supported opencode.
+# Real opencode (server mode) + fake GitLab + scripted mock model on every supported opencode, plus real GitLab CE end to end.
+# Pull requests and pushes to main: the oldest and the newest opencode (GitLab: the oldest and the newest). Nightly and manual runs: the full list.
+# Every version list comes from test/versions.json through scripts/matrix.sh.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "43 2 * * *"
   pull_request:
+    paths: ["src/**", "test/**", "scripts/**", "package.json", "bun.lock", "ci/**", ".github/workflows/e2e.yml"]
   push:
     branches: [main]
 permissions:
   contents: read
 jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      opencode: ${{ steps.m.outputs.opencode }}
+      gitlab: ${{ steps.m.outputs.gitlab }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          mode=ends
+          case "$GITHUB_EVENT_NAME" in schedule|workflow_dispatch) mode=full;; esac
+          echo "opencode=$(scripts/matrix.sh opencode "$mode")" >> "$GITHUB_OUTPUT"
+          echo "gitlab=$(scripts/matrix.sh gitlab-e2e)" >> "$GITHUB_OUTPUT"
   e2e:
+    needs: matrix
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        opencode: ["2.0.0", "2.4.3"]
+        opencode: ${{ fromJSON(needs.matrix.outputs.opencode) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -29,7 +49,52 @@ jobs:
           mkdir -p "$RUNNER_TEMP/oc" && cp "ci/opencode/${{ matrix.opencode }}"/package*.json "$RUNNER_TEMP/oc/"
           cd "$RUNNER_TEMP/oc" && npm ci
           echo "OPENCODE_BIN=$RUNNER_TEMP/oc/node_modules/.bin/opencode" >> "$GITHUB_ENV"
-      - run: bun test test/e2e/autofix
+      - run: mkdir -p test-results
+      - run: bun test test/e2e/autofix --reporter=junit --reporter-outfile="test-results/e2e-autofix-opencode-${{ matrix.opencode }}.xml"
       - run: scripts/release-build.sh
       - name: Install test with no outside network
-        run: scripts/netns.sh env OPENCODE_BIN="$OPENCODE_BIN" bun test test/e2e/install
+        run: scripts/netns.sh env OPENCODE_BIN="$OPENCODE_BIN" bun test test/e2e/install --reporter=junit --reporter-outfile="test-results/e2e-install-opencode-${{ matrix.opencode }}.xml"
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "e2e: opencode ${{ matrix.opencode }}" "${{ job.status }}" "surface=server (no desktop or terminal UI in this job)" "model=scripted mock" "gitlab=fake"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-opencode-${{ matrix.opencode }}
+          path: test-results/
+          if-no-files-found: ignore
+  e2e-real:
+    # Real GitLab CE (own container and runner) with real opencode: the oldest and the newest GitLab, each with the oldest and the newest opencode.
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        gitlab: ${{ fromJSON(needs.matrix.outputs.gitlab) }}
+        opencode: ${{ fromJSON(needs.matrix.outputs.opencode) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Install opencode ${{ matrix.opencode }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/oc" && cp "ci/opencode/${{ matrix.opencode }}"/package*.json "$RUNNER_TEMP/oc/"
+          cd "$RUNNER_TEMP/oc" && npm ci
+          echo "OPENCODE_BIN=$RUNNER_TEMP/oc/node_modules/.bin/opencode" >> "$GITHUB_ENV"
+      - run: scripts/e2e-real.sh "${{ matrix.gitlab }}" "$OPENCODE_BIN"
+      - name: Job summary
+        if: always()
+        run: |
+          scripts/job-summary.sh "e2e-real: GitLab ${{ matrix.gitlab }} + opencode ${{ matrix.opencode }}" "${{ job.status }}" "surface=server" "model=scripted mock" "gitlab=real CE with a runner"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-real-gitlab-${{ matrix.gitlab }}-opencode-${{ matrix.opencode }}
+          path: test-results/
+          if-no-files-found: ignore

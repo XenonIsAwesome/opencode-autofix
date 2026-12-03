@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 
 const dir = ".github/workflows";
@@ -37,10 +38,43 @@ describe("workflows", () => {
     expect(text).not.toContain("require('./package.json').version");
     expect(text).toContain("*-*) echo \"prerelease=true\"");
   });
-  test("matrices list the same GitLab and opencode versions as test/versions.json", () => {
+  test("matrices are generated from test/versions.json (no literal version lists) and every opencode version is pinned", () => {
     const v = JSON.parse(readFileSync("test/versions.json", "utf8"));
-    expect(load("gitlab-matrix.yml").jobs.gitlab.strategy.matrix.gitlab).toEqual(v.gitlab.map((s: string) => s.replace(/-ce\.0$/, "")));
-    expect(load("e2e.yml").jobs.e2e.strategy.matrix.opencode).toEqual(v.opencode.versions);
+    for (const [f, job, axis] of [["gitlab-matrix.yml", "gitlab", "gitlab"], ["e2e.yml", "e2e", "opencode"], ["e2e.yml", "e2e-real", "opencode"], ["e2e.yml", "e2e-real", "gitlab"], ["release.yml", "verify", "opencode"]] as const)
+      expect(String(load(f).jobs[job].strategy.matrix[axis])).toMatch(/^\$\{\{ fromJSON\(needs\.matrix\.outputs\.\w+\) \}\}$/);
+    for (const f of ["gitlab-matrix.yml", "e2e.yml", "release.yml"]) expect(readFileSync(`${dir}/${f}`, "utf8")).toContain("scripts/matrix.sh");
+    // the generator reads the list; spot-check it, and that the pull request / release set is the oldest and the newest
+    const out = (...a: string[]) => JSON.parse(execFileSync("bash", ["scripts/matrix.sh", ...a], { encoding: "utf8" }));
+    expect(out("opencode", "full")).toEqual(v.opencode.versions);
+    expect(out("opencode", "ends")).toEqual([v.opencode.versions[0], v.opencode.versions.at(-1)]);
+    expect(out("gitlab")).toEqual(v.gitlab.map((s: string) => s.replace(/-ce\.0$/, "")));
+    expect(out("gitlab-e2e")).toEqual(v.gitlabE2E.map((s: string) => s.replace(/-ce\.0$/, "")));
+    // the spec wants the oldest, the newest and at least three releases in between
+    expect(v.opencode.versions.length).toBeGreaterThanOrEqual(5);
+    for (const ver of v.opencode.versions) {
+      const lock = JSON.parse(readFileSync(`ci/opencode/${ver}/package-lock.json`, "utf8"));
+      expect(lock.packages["node_modules/@opencode/cli"].version).toBe(ver);
+    }
+  });
+  test("the GitLab matrix runs nightly; e2e runs nightly and on manual runs with the full list", () => {
+    expect(load("gitlab-matrix.yml").on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* \*$/);
+    const e = load("e2e.yml");
+    expect(e.on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* \*$/);
+    const t = readFileSync(`${dir}/e2e.yml`, "utf8");
+    expect(t).toContain("schedule|workflow_dispatch) mode=full");
+  });
+  test("every job writes a result table to its job summary", () => {
+    for (const f of files) expect(readFileSync(`${dir}/${f}`, "utf8")).toContain("scripts/job-summary.sh");
+  });
+  test("e2e jobs upload test-results on success and failure", () => {
+    const e = JSON.stringify(load("e2e.yml").jobs);
+    expect(e).toContain("test-results/");
+    expect(e).toContain('"if":"always()"');
+  });
+  test("scripts/ci.sh runs every step the spec lists, and actionlint lints the workflows", () => {
+    const t = readFileSync("scripts/ci.sh", "utf8");
+    for (const step of ["frozen-lockfile", "run lint", "run typecheck", "test test/unit", "run build", "run smoke", "run traceability", "scripts/actionlint.sh"]) expect(t).toContain(step);
+    expect(readFileSync("scripts/actionlint.sh", "utf8")).toContain("sha256sum -c");
   });
   test("installs are reproducible: frozen lockfile alone, opencode pinned by committed lockfiles", () => {
     for (const f of files) {
@@ -49,7 +83,7 @@ describe("workflows", () => {
       expect(t).not.toMatch(/npm install "@opencode\/cli/);
     }
     expect(readFileSync("scripts/ci.sh", "utf8")).not.toContain("|| bun install");
-    for (const v of ["2.0.0", "2.4.3"]) {
+    for (const v of JSON.parse(readFileSync("test/versions.json", "utf8")).opencode.versions) {
       const lock = JSON.parse(readFileSync(`ci/opencode/${v}/package-lock.json`, "utf8"));
       expect(lock.packages["node_modules/@opencode/cli"].version).toBe(v);
       expect(lock.packages["node_modules/@opencode/cli"].integrity).toMatch(/^sha512-/);
