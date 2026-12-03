@@ -163,7 +163,16 @@ export class Controller {
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
     await this.retryUnrestored(s); // a saved MR that was missing at restart
-        for (const x of s.extras) { x.enabled = true; x.abort = new AbortController(); await this.detect(x); if (this.d.autoStart) this.schedule(x, 0); }
+    // The added MRs start in parallel and do not hold the branch's own MR back: a slow or failing forge must not delay enabling the session.
+    for (const x of s.extras) {
+      x.enabled = true; x.abort = new AbortController();
+      void this.detect(x).then(() => {
+        if (!s.enabled || this.gone(x)) return;
+        if (x.status === "other-instance") this.d.host.notify(s.id, "warning", `MR !${x.pinned} is watched by another instance of autofix, so it is not watched here.`);
+        if (this.d.autoStart) this.schedule(x, 0);
+        this.emit(s);
+      });
+    }
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
     return s.status;
@@ -219,7 +228,14 @@ export class Controller {
   untrack(id: string, number: number) {
     const root = this.sess(id);
     const i = root.extras.findIndex((x) => x.pinned === number);
-    if (i < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
+    if (i < 0) {
+      // A saved MR that is not restored yet can be removed too: drop it from the retry list and from what is saved.
+      const k = root.unrestored?.findIndex((x) => x.number === number) ?? -1;
+      if (k < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
+      root.unrestored!.splice(k, 1); root.restoreTries?.delete(number);
+      this.saveExtras(root); this.emit(root);
+      return;
+    }
     const [x] = root.extras.splice(i, 1); this.stop(x!); x!.enabled = false;
     this.saveExtras(root);
     this.emit(root);
@@ -230,6 +246,8 @@ export class Controller {
    * in the session, so a number that is already taken is refused (tools and /autofix remove take only the number).
    */
   private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
+    // The branch's own MR must be known before the duplicate check: otherwise its number passes and both units would watch it.
+    if (!root.cr && !restoring) await this.detect(root);
     if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new PermanentError(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
     // Reserve the number before the first await: the agent may issue several add calls at once, and each must see the others.
     if (!root.adding) root.adding = new Set<number>();
@@ -411,6 +429,11 @@ export class Controller {
     if (!batch) return;
     // Reserve the session right away, before any await below: another unit of this session that flushes meanwhile must see it busy, not deliver a second prompt.
     s.working = true;
+    // Every way out other than a delivery in flight must release it, or the whole session stays blocked: a throw releases it here.
+    try { await this.deliverBatch(s, batch); } catch (e) { s.working = false; throw e; }
+  }
+  private async deliverBatch(s: Sess, batch: AutofixEvent[]) {
+    if (!s.cr) { s.working = false; return; }
     // Merged or closed: switch off and tell the user; nothing goes to the agent.
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
     if (done && s.owner) { // an added MR ended: tell the user, drop it from the list and from what is saved; the session keeps going

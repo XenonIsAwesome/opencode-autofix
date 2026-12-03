@@ -433,6 +433,17 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         await c.restore("s1");
         expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
       });
+      test("a saved MR that is not restored yet can be removed", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }, { path: "g/p", number: 98 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new Error("502"); return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1");
+        expect((c as any).s.get("s1").unrestored.map((x: any) => x.number)).toContain(99);
+        c.untrack("s1", 99);
+        expect((c as any).s.get("s1").unrestored.some((x: any) => x.number === 99)).toBe(false);
+        expect(saved.s1.some((x: any) => x.number === 99)).toBe(false);
+        expect(() => c.untrack("s1", 99)).toThrow("not one of");
+      });
       test("an entry that keeps failing is given up after a number of tries", async () => {
         const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
         const get = (w.provider as any).getChangeRequest;
@@ -441,6 +452,37 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         for (let i = 0; i < 12; i++) await c.restore("s1");
         expect(saved.s1).toEqual([]); expect(notes.some((n) => n.includes("Dropped the saved merge request !99"))).toBe(true);
       });
+    });
+    test("the session is released on every way out of a flush: the needs-you cap, and a throw", async () => {
+      const a = two({ maxAttempts: 0 }); a.w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "p1" }];
+      a.c.attach("s1", "/x"); await a.c.enable("s1"); await a.c.track("s1", 99);
+      const root = (a.c as any).s.get("s1");
+      await (a.c as any).tick(root); await (a.c as any).flush(root);
+      expect(a.c.report("s1").status).toBe("needs-you");
+      expect(root.working).toBe(false); expect((a.c as any).free(root)).toBe(true);
+      await (a.c as any).tick(root.extras[0]); // the added MR hits the cap too, and releases the session as well
+      expect(root.extras[0].working).toBe(false); expect((a.c as any).free(root)).toBe(true);
+      // a throw after the reservation (here: saving the handled ids) must not leave the session blocked either
+      const persist = { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() { throw new Error("disk full"); } };
+      const b = two({ persist: persist as any });
+      b.c.attach("s1", "/x"); await b.c.enable("s1");
+      const r2 = (b.c as any).s.get("s1");
+      await (b.c as any).tick(r2).catch(() => {}); await (b.c as any).flush(r2).catch(() => {});
+      expect(r2.working).toBe(false); expect((b.c as any).free(r2)).toBe(true);
+    });
+    test("an own-branch MR that was not detected yet cannot be added a second time", async () => {
+      const { w, c } = two(); w.noMr = true;
+      c.attach("s1", "/x"); await c.enable("s1"); expect((c as any).s.get("s1").cr).toBeUndefined();
+      w.noMr = false;
+      await expect(c.track("s1", 56)).rejects.toThrow("already watched");
+      expect((c as any).s.get("s1").extras).toHaveLength(0);
+    });
+    test("an added MR whose lock another instance holds shows up as other-instance when the session is enabled, and the root is not held back", async () => {
+      const { c, notes } = two({ lock: { acquire: (k: string) => !k.endsWith("!99"), release() {} } });
+      c.attach("s1", "/x"); await c.track("s1", 99);
+      await c.enable("s1"); await new Promise((r) => setTimeout(r, 10));
+      expect((c as any).s.get("s1").extras[0].status).toBe("other-instance");
+      expect(notes.some((n) => n.includes("MR !99 is watched by another instance"))).toBe(true);
     });
     test("an MR removed while its flush is in flight delivers nothing", async () => {
       const { w, c, delivered } = two();
