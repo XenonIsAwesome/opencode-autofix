@@ -444,10 +444,18 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         expect(saved.s1.some((x: any) => x.number === 99)).toBe(false);
         expect(() => c.untrack("s1", 99)).toThrow("not one of");
       });
-      test("an entry that keeps failing is given up after a number of tries", async () => {
+      test("an outage (network error, 5xx) never uses up the tries: the saved MR stays", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw (n % 2 ? new HttpError(503, "down") : new Error("ECONNRESET")); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 25; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("an entry the forge keeps refusing (4xx) is given up after a number of tries", async () => {
         const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
         const get = (w.provider as any).getChangeRequest;
-        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new Error("502"); return get(r, n); };
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new HttpError(403, "forbidden"); return get(r, n); };
         c.attach("s1", "/x");
         for (let i = 0; i < 12; i++) await c.restore("s1");
         expect(saved.s1).toEqual([]); expect(notes.some((n) => n.includes("Dropped the saved merge request !99"))).toBe(true);

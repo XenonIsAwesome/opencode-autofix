@@ -10,6 +10,12 @@ describe("deriveCi", () => {
   test("no pipeline is unknown", () => expect(deriveCi(undefined, undefined, NOW).state).toBe("unknown"));
   test("canceled is unknown", () => expect(deriveCi(P("canceled"), [], NOW).state).toBe("unknown"));
   test("success is passed, failed is failed", () => { expect(deriveCi(P("success"), [], NOW).state).toBe("passed"); expect(deriveCi(P("failed"), [], NOW).state).toBe("failed"); });
+  test("a finished pipeline's state does not depend on its jobs (the view now passes jobs for those too)", () => {
+    const jobs = [J({ status: "failed" }), J({ status: "pending", stuck: true })];
+    expect(deriveCi(P("success"), jobs, NOW)).toEqual(deriveCi(P("success"), [], NOW));
+    expect(deriveCi(P("failed"), jobs, NOW)).toEqual(deriveCi(P("failed"), undefined, NOW));
+    expect(deriveCi(P("success"), jobs, NOW).state).toBe("passed"); expect(deriveCi(P("failed"), [J({ status: "success" })], NOW).state).toBe("failed");
+  });
   test("running is running", () => expect(deriveCi(P("running"), [J({})], NOW).state).toBe("running"));
   test("pending is running while young", () => expect(deriveCi(P("pending"), [J({ status: "pending", createdAt: "2026-01-01T00:55:00Z" })], NOW).state).toBe("running"));
   test("pending job older than 10 min is stuck", () => expect(deriveCi(P("pending"), [J({ status: "pending", createdAt: "2026-01-01T00:40:00Z" })], NOW).state).toBe("stuck"));

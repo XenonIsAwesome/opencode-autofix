@@ -114,6 +114,8 @@ export class Controller {
       const done = new Set<number>(); const failed: string[] = []; const dropped: string[] = []; let changed = false;
       if (!s.restoreTries) s.restoreTries = new Map<number, number>();
       const tries = s.restoreTries;
+      // Only a reachable forge that keeps refusing (a 4xx other than 404) counts toward giving up; a network error, a 5xx or an outage is retried for as long as it lasts.
+      const refused = (e: unknown) => { const c = (e as any)?.cause ?? e; return c instanceof HttpError && c.status >= 400 && c.status < 500; };
       for (const x of [...s.unrestored]) {
         try {
           const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
@@ -121,7 +123,7 @@ export class Controller {
           await this.addUnit(s, res, repo, x.number, true); done.add(x.number);
         } catch (e) {
           if (e instanceof EndedError) { done.add(x.number); changed = true; }
-          else if (e instanceof PermanentError || (tries.set(x.number, (tries.get(x.number) ?? 0) + 1).get(x.number)! >= RESTORE_MAX_TRIES)) {
+          else if (e instanceof PermanentError || (refused(e) && tries.set(x.number, (tries.get(x.number) ?? 0) + 1).get(x.number)! >= RESTORE_MAX_TRIES)) {
             // gone, refused, already watched, or out of tries: stop retrying and forget it; say so unless the number is watched anyway
             done.add(x.number); changed = true; this.d.host.log("warn", `giving up restoring MR !${x.number}: ${e}`);
             if (!s.extras.some((u) => u.pinned === x.number)) dropped.push(`!${x.number}`);
@@ -131,7 +133,7 @@ export class Controller {
       s.unrestored = s.unrestored.filter((x) => !done.has(x.number));
       if (changed) this.saveExtras(s);
       if (done.size) this.emit(s);
-      if (dropped.length) this.d.host.notify(s.id, "warning", `Dropped the saved merge request${dropped.length > 1 ? "s" : ""} ${dropped.join(", ")}: not found any more, not in this project, or could not be restored after ${RESTORE_MAX_TRIES} tries.`);
+      if (dropped.length) this.d.host.notify(s.id, "warning", `Dropped the saved merge request${dropped.length > 1 ? "s" : ""} ${dropped.join(", ")}: not found any more, not in this project, or refused by the forge ${RESTORE_MAX_TRIES} times in a row.`);
       if (failed.length && !s.restoreNotified) { s.restoreNotified = true; this.d.host.notify(s.id, "warning", `Could not restore the saved merge request${failed.length > 1 ? "s" : ""} ${failed.join(", ")} yet; autofix keeps trying.`); }
     } finally { s.retrying = false; }
   }
@@ -262,7 +264,7 @@ export class Controller {
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
-    catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`); }
+    catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
     if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
     u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
