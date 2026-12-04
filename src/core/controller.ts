@@ -28,6 +28,8 @@ export interface PersistedMr {
   /** last seen head commit, MR state, and the threads seen resolved */
   headSha?: string; mrState?: string; resolvedThreads?: string[];
 }
+/** An added merge request as saved: project path and number, and who added it (an entry without `by`, from an older version, counts as the user's). */
+export interface SavedMr { path: string; number: number; by?: "user" | "agent" }
 export interface Deps {
   host: Host;
   resolve(dir: string): Promise<Resolved>;
@@ -39,8 +41,8 @@ export interface Deps {
     getMr(key: string): PersistedMr;
     setMr(key: string, v: PersistedMr): void;
     /** Merge requests the agent added to a session (besides the branch's own), as project path and number. Optional: without it they last until a restart. */
-    getExtras?(sessionId: string): { path: string; number: number }[];
-    setExtras?(sessionId: string, extras: { path: string; number: number }[]): void;
+    getExtras?(sessionId: string): SavedMr[];
+    setExtras?(sessionId: string, extras: SavedMr[]): void;
   };
   lock?: { acquire(key: string): boolean; release(key: string): void };
   poll?: PollConfig; maxAttempts?: number; logTailLines?: number;
@@ -61,7 +63,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: { path: string; number: number }[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: SavedMr[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef; /** who added this merge request (only on an added one): the agent may not remove what the user added */ addedBy?: "user" | "agent";
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -135,7 +137,7 @@ export class Controller {
         try {
           const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
           if (!repo) throw new PermanentError(`project ${x.path} not found`);
-          await this.addUnit(s, res, repo, x.number, true); done.add(mk(x.path, x.number));
+          await this.addUnit(s, res, repo, x.number, true, x.by ?? "user"); done.add(mk(x.path, x.number));
         } catch (e) {
           const id = mk(x.path, x.number); const label = x.path === res.repo.path ? `!${x.number}` : `${x.path}!${x.number}`;
           if (e instanceof EndedError) { done.add(id); changed = true; }
@@ -155,7 +157,7 @@ export class Controller {
   }
   /** The live added MRs, plus the saved ones that could not be restored just now (so a failed restore never silently drops them). */
   private saveExtras(root: Sess) {
-    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! }));
+    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned!, by: x.addedBy ?? "user" }));
     this.d.persist.setExtras?.(root.id, [...live, ...(root.unrestored ?? []).filter((u) => !live.some((l) => mk(l.path, l.number) === mk(u.path, u.number)))]);
   }
   dirOf(id: string): string { return this.sess(id).dir; }
@@ -289,19 +291,24 @@ export class Controller {
     this.emit(root);
     return { number, ref: this.refOf(root, unit)!, project: repo.path, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
   }
+  /** `!7` for a merge request of the session's project, `group/project!7` for another one, as in messages to the user. */
+  private label(root: Sess, path: string, number: number): string { return root.res && root.res.repo.path.toLowerCase() === path.toLowerCase() ? `!${number}` : `${path}!${number}`; }
   private refusal(root: Sess, res: Extract<Resolved, { ok: true }>, path: string): string {
     return `only merge requests of this project (${res.repo.path})${this.d.allowProject ? " or an allowed project (config: watch.allowedProjects)" : ""} can be added by the agent, not ${path}. The user can add any project with /autofix add.`;
   }
   /** Stop watching a merge request that was added with track. The branch's own merge request cannot be removed. */
-  untrack(id: string, ref: number | string) {
+  untrack(id: string, ref: number | string, by: "user" | "agent" = "user") {
     const root = this.sess(id);
     const u = this.find(root, ref);
+    // What the user added is theirs to remove: a prompt-injected agent must not be able to stop watches the user set up.
+    if (u && by === "agent" && (u.addedBy ?? "user") === "user") throw new Error(`MR ${String(ref).trim()} was added by the user, so only the user can remove it (/autofix remove).`);
     const i = u ? root.extras.indexOf(u) : -1;
     if (i < 0) {
       // A saved MR that is not restored yet can be removed too: drop it from the retry list and from what is saved.
       const text = String(ref).trim(); const q = /^(.+)!(\d+)$/.exec(text);
-      const k = root.unrestored?.findIndex((x) => q ? mk(x.path, x.number) === mk(q[1]!, Number(q[2])) : x.number === Number(text.replace("!", "")) && root.res?.repo.path === x.path) ?? -1;
+      const k = root.unrestored?.findIndex((x) => q ? mk(x.path, x.number) === mk(q[1]!, Number(q[2])) : x.number === Number(text.replace("!", "")) && !!root.res && mk(root.res.repo.path, x.number) === mk(x.path, x.number)) ?? -1;
       if (k < 0) throw new Error(`MR ${text} is not one of the merge requests added to this session`);
+      if (by === "agent" && (root.unrestored![k]!.by ?? "user") === "user") throw new Error(`MR ${text} was added by the user, so only the user can remove it (/autofix remove).`);
       const [gone] = root.unrestored!.splice(k, 1); root.restoreTries?.delete(mk(gone!.path, gone!.number));
       this.saveExtras(root); this.emit(root);
       return;
@@ -322,20 +329,20 @@ export class Controller {
     // Reserve the merge request before the first await: the agent may issue several add calls at once, and each must see the others.
     if (!root.adding) root.adding = new Set<string>();
     const adding = root.adding; const id = mk(repo.path, number);
-    if (adding.has(id)) throw new PermanentError(`MR !${number} is already being added to this session`);
+    if (adding.has(id)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already being added to this session`);
     adding.add(id);
-    try { return await this.addUnitReserved(root, res, repo, number, restoring); } finally { adding.delete(id); }
+    try { return await this.addUnitReserved(root, res, repo, number, restoring, by); } finally { adding.delete(id); }
   }
-  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean): Promise<Sess> {
+  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent"): Promise<Sess> {
     const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${repo.path === res.repo.path ? "" : repo.path}!${number} is already watched in this session`);
-    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
+    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
+    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
     catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
     if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
-    u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
+    u.owner = root; u.addedBy = by; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
     await this.detect(u);
     if (!u.cr) throw new Error(`merge request !${cr.number} could not be watched (${u.detail ?? u.status})`);
     root.extras.push(u);

@@ -1,7 +1,9 @@
 /** @jsxImportSource solid-js */
 // Desktop UI plugin (opencode 2.4+; ./gui-experimental). A pinned side-panel tab "Merge request" with the MR card.
 // Layout: [branch icon] [⋮ / CI circle] [title / +add −del #iid]. All data comes from the server plugin over RPC.
-import { Panel, Plugin, SettingsPage, Style } from "@opencode/plugin/gui";
+import { Panel, Plugin, Style } from "@opencode/plugin/gui";
+// A namespace import, not `{ SettingsPage }`: a host that does not export it must leave the plugin (and its panel) loading, with only the settings row missing.
+import * as host from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
 import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrRef, mrShortId } from "./ui/model";
@@ -209,7 +211,8 @@ export default Plugin.define({
     ctx.add(Style, CSS);
     // The settings panel: a section on the General page. Hosts without SettingsPage (older desktop) just do not get it; the toggle is also `/autofix default on|off`.
     try {
-      ctx.add(SettingsPage, {
+      const SettingsPage = (host as any).SettingsPage;
+      if (SettingsPage) ctx.add(SettingsPage, {
         id: "autofix", page: "general", title: "Auto-Fix",
         entries: [{ id: "autofix-default", title: "Auto-Fix on by default", description: "Start Auto-Fix by itself on branches you have not chosen for", keywords: "autofix merge request gitlab ci default automatic" }],
         render: () => <ctx.ui.SettingsSection title="Auto-Fix"><DefaultRow ctx={ctx} /></ctx.ui.SettingsSection>,

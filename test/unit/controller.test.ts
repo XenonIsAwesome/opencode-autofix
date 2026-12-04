@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { HttpError } from "../../src/http";
 import { Controller, type Deps, type Resolved } from "../../src/core/controller";
 import { MARKER } from "../../src/core/detect";
+import { projectAllowed } from "../../src/config";
 import type { ForgeProvider } from "../../src/core/provider";
 
 const repo = { host: "h", path: "g/p" };
@@ -431,7 +432,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         c.attach("s1", "/x"); await c.restore("s1"); expect((c as any).s.get("s1").unrestored).toHaveLength(1);
         w.down = false; await c.track("s1", 99); // added by hand
         await c.restore("s1");
-        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
       });
       test("a saved MR that is not restored yet can be removed", async () => {
         const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }, { path: "g/p", number: 98 }]);
@@ -576,7 +577,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } };
       const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
       first.c.attach("s1", "/x"); await first.c.track("s1", 99);
-      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
       const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
       second.c.attach("s1", "/x"); await second.c.restore("s1");
       second.c.view("s1"); await (second.c as any).tick((second.c as any).s.get("s1"));
@@ -608,7 +609,8 @@ describe("merge requests of other projects", () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }];
     const p = w.provider as any;
     const mrs: Record<string, any> = { "x/other!56": { ...w.cr, repo: other, number: 56, title: "theirs", url: "http://x/other/56", headSha: "o1", updatedAt: "ou" }, "x/other!7": { ...w.cr, repo: other, number: 7, title: "seven", url: "http://x/other/7", headSha: "o7", updatedAt: "ou" } };
-    p.findRepo = async (path: string) => (path === "x/other" ? other : path === "g/p" ? repo : undefined);
+    w.asked = [] as string[]; // every project the forge was asked about: a refused one must never show up here
+    p.findRepo = async (path: string) => { w.asked.push(path); return path === "x/other" ? other : path === "g/p" ? repo : undefined; };
     p.getChangeRequest = async (r: any, n: number) => (r.path === "x/other" ? { ...mrs[`x/other!${n}`] } : { ...w.cr });
     p.listPipelines = async (r: any) => (r.path === "x/other" ? [{ id: 9, sha: "o1", status: "failed", url: "http://p/9" }] : w.pipes);
     p.listJobs = async (_r: any, id: number) => (id === 9 ? [{ id: 91, name: "build", stage: "build", url: "http://j/91", allowFailure: false, status: "failed" }] : w.jobs);
@@ -617,18 +619,20 @@ describe("merge requests of other projects", () => {
     return { w, ...make(w, over) };
   }
   test("the agent cannot add another project unless the config allows it; the user can", async () => {
-    const { c } = cross();
+    const { w, c } = cross();
     c.attach("s1", "/x"); await c.enable("s1");
     await expect(c.track("s1", "x/other!7")).rejects.toThrow("only merge requests of this project");
     await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("not a merge request");
+    expect(w.asked).toEqual([]); // neither the reference nor the address caused a lookup of the refused project
     expect(c.view("s1").mrs).toBeUndefined();
-    const r = await c.track("s1", "x/other!7", "user");
+    const r = await c.track("s1", "x/other!7", "user"); // the same project, by the user
+    expect(w.asked).toEqual(["x/other"]);
     expect(r).toMatchObject({ number: 7, ref: "x/other!7", project: "x/other" });
     const v = c.view("s1");
     expect(v.mrs!.map((e) => [e.mr.ref, e.mr.project, e.mr.added])).toEqual([["56", undefined, false], ["x/other!7", "x/other", true]]);
   });
   test("an allowed project can be added by the agent, by reference or by address", async () => {
-    const { c } = cross({ allowProject: (p) => p.startsWith("x/") });
+    const { c } = cross({ allowProject: (p) => projectAllowed(["x/*"], p) }); // the real `group/*` matcher
     c.attach("s1", "/x"); await c.enable("s1");
     expect((await c.track("s1", "x/other!7")).ref).toBe("x/other!7");
     expect((await c.track("s1", "http://x/x/other/-/merge_requests/56")).ref).toBe("x/other!56");
@@ -669,19 +673,41 @@ describe("merge requests of other projects", () => {
     c.untrack("s1", "up/stream!7"); expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["5", "9"]);
   });
   test("project paths are validated before any comparison or lookup", async () => {
-    const asked: string[] = [];
-    const { c } = cross({ allowProject: (path) => path.startsWith("x/") });
+    const { w, c } = cross({ allowProject: (path) => projectAllowed(["x/*"], path) });
     c.attach("s1", "/x"); await c.enable("s1");
     for (const bad of ["x/../g/p!7", "x//other!7", "x/./other!7", "x/ot her!7", "x/other%2f..!7", "/x/other!7"]) await expect(c.track("s1", bad)).rejects.toThrow(/not a valid project path|not a merge request/);
     await expect(c.track("s1", "x/../g/p!7", "user")).rejects.toThrow("not a valid project path"); // not even the user's reach
-    expect(asked).toEqual([]); expect(c.view("s1").mrs).toBeUndefined();
+    await expect(c.track("s1", "y/other!7")).rejects.toThrow("only merge requests of this project"); // outside x/*
+    await expect(c.track("s1", "xx/other!7")).rejects.toThrow("only merge requests of this project"); // a prefix of the name is not a group
+    expect(w.asked).toEqual([]); expect(c.view("s1").mrs).toBeUndefined(); // not one of them reached the forge
+  });
+  test("the agent cannot remove what the user added; each can remove its own; a saved path of other casing is found by a bare number", async () => {
+    const { c } = cross({ allowProject: (p) => projectAllowed(["x/*"], p) });
+    c.attach("s1", "/x"); await c.enable("s1");
+    await c.track("s1", "x/other!7", "user"); await c.track("s1", "x/other!56", "agent");
+    expect(() => c.untrack("s1", "x/other!7", "agent")).toThrow("added by the user");
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7", "x/other!56"]);
+    c.untrack("s1", "x/other!56", "agent"); // its own
+    c.untrack("s1", "x/other!7"); // the user's call (UI, /autofix remove) may remove anything
+    expect(c.view("s1").mrs).toBeUndefined();
+    // a saved entry that is not restored yet: the agent may not remove the user's, and the lookup ignores path casing
+    const sess = (c as any).s.get("s1"); sess.unrestored = [{ path: "G/P", number: 12, by: "user" }, { path: "G/P", number: 13, by: "agent" }];
+    expect(() => c.untrack("s1", "12", "agent")).toThrow("added by the user");
+    c.untrack("s1", "13", "agent"); c.untrack("s1", "12");
+    expect(sess.unrestored).toEqual([]);
+  });
+  test("messages name the project of a merge request that is being added twice", async () => {
+    const { c } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    const r = await Promise.allSettled([c.track("s1", "x/other!7", "user"), c.track("s1", "x/other!7", "user")]);
+    expect(r.filter((x) => x.status === "rejected").map((x: any) => x.reason.message).join()).toMatch(/MR x\/other!7 is already (being added|watched)/);
   });
   test("a cross-project MR is saved with its project and comes back after a restart without the agent's limits", async () => {
     const saved: Record<string, any[]> = {};
     const persist = (store: any) => ({ getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any[]) => { saved[s] = e; } });
     const a = cross(); (a.c as any).d.persist = { ...(a.c as any).d.persist, ...persist(a.store) };
     a.c.attach("s1", "/x"); await a.c.track("s1", "x/other!7", "user");
-    expect(saved.s1).toEqual([{ path: "x/other", number: 7 }]);
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
     const b = cross(); (b.c as any).d.persist = { ...(b.c as any).d.persist, ...persist(b.store) };
     b.c.attach("s1", "/x"); await b.c.restore("s1");
     expect(b.c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);
