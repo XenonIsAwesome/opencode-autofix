@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { HttpError } from "../../src/http";
 import { Controller, type Deps, type Resolved } from "../../src/core/controller";
 import { MARKER } from "../../src/core/detect";
 import type { ForgeProvider } from "../../src/core/provider";
@@ -292,5 +293,310 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
     for (let i = 0; i < 6; i++) await c.pollNow("s1");
     expect(c.report("s1").enabled).toBe(false);
     expect(c.report("s1").mr).toBeUndefined();
+  });
+
+  describe("several merge requests in one session", () => {
+    /** The branch's MR is 56; the agent adds 99. Pipelines and MRs are per number. */
+    function two(over: Partial<Deps> = {}) {
+      const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }];
+      w.other = { number: 99, title: "other", url: "http://mr/99", sourceBranch: "other", headSha: "o1", updatedAt: "ou1" };
+      w.otherPipes = [{ id: 5, sha: "o1", status: "failed", url: "http://p/5" }];
+      w.otherJobs = [{ id: 51, name: "build", stage: "build", url: "http://j/51", allowFailure: false, status: "failed" }, { id: 52, name: "lint", stage: "test", url: "j52", allowFailure: false, status: "success" }];
+      w.calls = [] as string[];
+      const p = w.provider as any;
+      p.getChangeRequest = async (_r: any, n: number) => (n === 99 ? { ...w.cr, ...w.other } : { ...w.cr });
+      p.listPipelines = async (_r: any, n: number) => (n === 99 ? w.otherPipes : w.pipes);
+      p.listJobs = async (_r: any, id: number) => (id === 5 ? w.otherJobs : w.jobs);
+      p.postComment = async (_r: any, n: number, b: string) => { w.calls.push(`comment:${n}:${b}`); };
+      return { w, ...make(w, over) };
+    }
+    test("an added MR is shown next to the branch's, and its failure reaches the agent with the tool hint", async () => {
+      const { w, c, delivered } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      const r = await c.track("s1", "99");
+      expect(r.number).toBe(99);
+      await (c as any).tick((c as any).s.get("s1").extras[0]);
+      const v = c.view("s1");
+      expect(v.mr?.number).toBe(56); expect(v.mrs?.map((e) => e.mr.number)).toEqual([56, 99]);
+      expect(v.mrs![1]!.ci).toBe("failed");
+      expect(v.mrs![1]!.ciDetail?.failed).toEqual([{ name: "build", url: "http://j/51" }]); expect(v.mrs![1]!.ciDetail?.pipelineUrl).toBe("http://p/5");
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]!.text).toContain("MR !99"); expect(delivered[0]!.text).toContain("mr: 99");
+      await c.comment("s1", "done", 99); await c.comment("s1", "mine");
+      expect(w.calls.map((x: string) => x.split(":").slice(0, 2).join(":"))).toEqual(["comment:99", "comment:56"]);
+    });
+    test("the agent is told what it did wrong: unknown MR, duplicates and addresses it cannot resolve", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      await expect(c.comment("s1", "x", 77)).rejects.toThrow("autofix_add_mr");
+      await expect(c.track("s1", "56")).rejects.toThrow("already watched");
+      await expect(c.track("s1", "https://example.test/g/p/-/merge_requests/3")).rejects.toThrow("not a merge request number");
+      await c.track("s1", "!99"); await expect(c.track("s1", "99")).rejects.toThrow("already watched");
+    });
+    test("report lists the added MRs (shown by /autofix status)", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.track("s1", 99);
+      expect(c.report("s1").added).toEqual([{ number: 99, title: "other", url: "http://mr/99" }]);
+    });
+    test("only the session's own project can be added, and a number only once", async () => {
+      const { w, c } = two();
+      (w.provider as any).resolveChangeRequestUrl = async (u: string) => ({ repo: { host: "h", path: "other/private" }, number: Number(u.split("/").pop()) });
+      c.attach("s1", "/x"); await c.enable("s1");
+      await expect(c.track("s1", "http://x/other/private/-/merge_requests/3")).rejects.toThrow("only merge requests of this project");
+      expect(c.view("s1").mrs).toBeUndefined();
+      (w.provider as any).resolveChangeRequestUrl = async () => ({ repo, number: 56 });
+      await expect(c.track("s1", "http://x/g/p/-/merge_requests/56")).rejects.toThrow("already watched"); // the branch's own number
+    });
+    test("restore is once per session, and a saved MR that ended is not brought back", async () => {
+      const saved: any = { s1: [{ path: "g/p", number: 99 }] };
+      const { w, c } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      let warned = 0; ((c as any).d.host).log = (l: string) => { if (l === "warn") warned++; };
+      c.attach("s1", "/x"); await c.restore("s1"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras).toHaveLength(1); expect(warned).toBe(0); // the second call did not try to add it again
+      const again = two({ persist: (c as any).d.persist });
+      again.c.attach("s2", "/x"); saved.s2 = [{ path: "g/p", number: 99 }]; again.w.other.state = "merged"; await again.c.restore("s2");
+      expect((again.c as any).s.get("s2").extras).toHaveLength(0); expect(saved.s2).toEqual([]);
+    });
+    test("two simultaneous adds of the same MR make one unit", async () => {
+      const { c } = two();
+      c.attach("s1", "/x"); await c.enable("s1");
+      const r = await Promise.allSettled([c.track("s1", 99), c.track("s1", "!99"), c.track("s1", 99)]);
+      expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+      expect((c as any).s.get("s1").extras).toHaveLength(1);
+      expect((await c.track("s1", 99).catch((e) => e.message))).toContain("already watched");
+    });
+    test("two units of a session never deliver at the same time, even while one awaits its needs-you comment", async () => {
+      const { w, c, delivered } = two({ maxAttempts: 0 });
+      // The branch's MR: a failed pipeline (hits the cap at once: a slow comment is posted) plus a review thread. The added MR: a conflict.
+      w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "p1" }];
+      w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+      w.other.hasConflicts = true; w.otherPipes = [];
+      const post = (w.provider as any).postComment; let busyWhilePosting: boolean | undefined;
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const root = (c as any).s.get("s1");
+      (w.provider as any).postComment = async (...a: any[]) => { busyWhilePosting = !(c as any).free(root); await new Promise((r) => setTimeout(r, 30)); return post(...a); };
+      c.setIdle("s1", false); // the agent is busy: both units queue their events
+      await (c as any).tick(root); await (c as any).tick(root.extras[0]);
+      expect(delivered).toHaveLength(0);
+      root.idle = true; // idle now, and both units flush at the same moment (as on enable or setIdle)
+      await Promise.all([(c as any).flush(root), (c as any).flush(root.extras[0])]);
+      expect(busyWhilePosting).toBe(true); // while the first unit awaits (its batch is taken, not yet delivered) the session already counts as busy
+      expect(delivered).toHaveLength(1); // the second unit waits: the first one is mid-hand-over
+      c.setIdle("s1", false); c.setIdle("s1", true);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(delivered).toHaveLength(2); // and goes out when the agent is idle again
+    });
+    test("a fork's saved upstream MR is restored (the branch's MR is detected first), and a saved MR that fails to restore for now is kept", async () => {
+      const saved: any = { s1: [{ path: "up/p", number: 99 }, { path: "gone/proj", number: 7 }] };
+      const { w, c } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      w.cr.repo = { host: "h", path: "up/p" }; // the branch's MR is in the upstream project of a fork
+      (w.provider as any).findRepo = async (p: string) => { if (p === "gone/proj") throw new Error("503 service unavailable"); return { host: "h", path: p }; }; // a transient failure
+      c.attach("s1", "/x"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]); // restored although the root MR was not detected before
+      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
+      expect(saved.s1).toEqual([{ path: "gone/proj", number: 7 }]); // ... and keeps the one that could not be restored
+    });
+    test("a saved MR that fails to restore for a transient reason is retried, and the user is told once", async () => {
+      const saved: any = { s1: [{ path: "g/p", number: 99 }] };
+      const { w, c, notes } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      const get = (w.provider as any).getChangeRequest; w.down = true;
+      (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && w.down) throw new Error("502 bad gateway"); return get(r, n); };
+      c.attach("s1", "/x"); await c.restore("s1");
+      expect((c as any).s.get("s1").extras).toHaveLength(0);
+      expect(notes.filter((n) => n.includes("Could not restore"))).toHaveLength(1); // not silently absent
+      await c.restore("s1"); expect(notes.filter((n) => n.includes("Could not restore"))).toHaveLength(1); // still down: tried again, not announced again
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]); // and still saved
+      w.down = false; await c.restore("s1"); // the forge is back
+      expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]);
+      await c.restore("s1"); expect((c as any).s.get("s1").extras).toHaveLength(1); // no duplicate
+    });
+    describe("saved MRs that cannot be restored", () => {
+      const withSaved = (list: any[]) => {
+        const saved: any = { s1: list };
+        const m = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+        return { ...m, saved };
+      };
+      test("a deleted MR (404) is dropped from the saved list, with a notice, and not retried", async () => {
+        const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest; let calls = 0;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) { calls++; throw new HttpError(404, "not found"); } return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1");
+        expect(saved.s1).toEqual([]); expect(notes.filter((n) => n.includes("Dropped the saved merge request !99"))).toHaveLength(1);
+        await c.restore("s1"); await c.restore("s1"); expect(calls).toBe(1); // not tried again
+      });
+      test("a number the user added by hand while the entry was pending is not retried and not listed twice", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest; w.down = true;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && w.down) throw new Error("502"); return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1"); expect((c as any).s.get("s1").unrestored).toHaveLength(1);
+        w.down = false; await c.track("s1", 99); // added by hand
+        await c.restore("s1");
+        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("a saved MR that is not restored yet can be removed", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }, { path: "g/p", number: 98 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new Error("502"); return get(r, n); };
+        c.attach("s1", "/x"); await c.restore("s1");
+        expect((c as any).s.get("s1").unrestored.map((x: any) => x.number)).toContain(99);
+        c.untrack("s1", 99);
+        expect((c as any).s.get("s1").unrestored.some((x: any) => x.number === 99)).toBe(false);
+        expect(saved.s1.some((x: any) => x.number === 99)).toBe(false);
+        expect(() => c.untrack("s1", 99)).toThrow("not one of");
+      });
+      test("an outage (network error, 5xx) never uses up the tries: the saved MR stays", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw (n % 2 ? new HttpError(503, "down") : new Error("ECONNRESET")); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 25; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("rate limiting (429) and timeouts (408) are transient: they never use up the tries", async () => {
+        const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new HttpError(n % 2 ? 429 : 408, "slow down"); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 25; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      });
+      test("enable does not wait for the saved MRs that are being restored", async () => {
+        const { w, c } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+        c.attach("s1", "/x"); await c.restore("s1");
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) await gate; return get(r, n); };
+        const st = await Promise.race([c.enable("s1"), new Promise((r) => setTimeout(() => r("slow"), 200))]);
+        expect(st).not.toBe("slow"); release();
+      });
+      test("an entry the forge keeps refusing (4xx) is given up after a number of tries", async () => {
+        const { w, c, notes, saved } = withSaved([{ path: "g/p", number: 99 }]);
+        const get = (w.provider as any).getChangeRequest;
+        (w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99) throw new HttpError(403, "forbidden"); return get(r, n); };
+        c.attach("s1", "/x");
+        for (let i = 0; i < 12; i++) await c.restore("s1");
+        expect(saved.s1).toEqual([]); expect(notes.some((n) => n.includes("Dropped the saved merge request !99"))).toBe(true);
+      });
+    });
+    test("the session is released on every way out of a flush: the needs-you cap, and a throw", async () => {
+      const a = two({ maxAttempts: 0 }); a.w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "p1" }];
+      a.c.attach("s1", "/x"); await a.c.enable("s1"); await a.c.track("s1", 99);
+      const root = (a.c as any).s.get("s1");
+      await (a.c as any).tick(root); await (a.c as any).flush(root);
+      expect(a.c.report("s1").status).toBe("needs-you");
+      expect(root.working).toBe(false); expect((a.c as any).free(root)).toBe(true);
+      await (a.c as any).tick(root.extras[0]); // the added MR hits the cap too, and releases the session as well
+      expect(root.extras[0].working).toBe(false); expect((a.c as any).free(root)).toBe(true);
+      // a throw after the reservation (here: saving the handled ids) must not leave the session blocked either
+      const persist = { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() { throw new Error("disk full"); } };
+      const b = two({ persist: persist as any });
+      b.c.attach("s1", "/x"); await b.c.enable("s1");
+      const r2 = (b.c as any).s.get("s1");
+      await (b.c as any).tick(r2).catch(() => {}); await (b.c as any).flush(r2).catch(() => {});
+      expect(r2.working).toBe(false); expect((b.c as any).free(r2)).toBe(true);
+    });
+    test("an own-branch MR that was not detected yet cannot be added a second time", async () => {
+      const { w, c } = two(); w.noMr = true;
+      c.attach("s1", "/x"); await c.enable("s1"); expect((c as any).s.get("s1").cr).toBeUndefined();
+      w.noMr = false;
+      await expect(c.track("s1", 56)).rejects.toThrow("already watched");
+      expect((c as any).s.get("s1").extras).toHaveLength(0);
+    });
+    test("an added MR whose lock another instance holds shows up as other-instance when the session is enabled, and the root is not held back", async () => {
+      const { c, notes } = two({ lock: { acquire: (k: string) => !k.endsWith("!99"), release() {} } });
+      c.attach("s1", "/x"); await c.track("s1", 99);
+      await c.enable("s1"); await new Promise((r) => setTimeout(r, 10));
+      expect((c as any).s.get("s1").extras[0].status).toBe("other-instance");
+      expect(notes.some((n) => n.includes("MR !99 is watched by another instance"))).toBe(true);
+    });
+    test("the same number added at once is added once", async () => {
+      const { c } = two(); c.attach("s1", "/x"); await c.enable("s1");
+      const r = await Promise.allSettled([c.track("s1", 99), c.track("s1", "!99"), c.track("s1", 99)]);
+      expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+      expect(r.filter((x) => x.status === "rejected").every((x: any) => /already/.test(String(x.reason)))).toBe(true);
+      expect((c as any).s.get("s1").extras).toHaveLength(1);
+    });
+    test("a start that throws on enable is logged and does not leave the added MR unscheduled", async () => {
+      const logs: string[] = [];
+      const m = two({ autoStart: true, host: { deliver: async () => {}, notify() {}, log: (_l: string, msg: string) => { logs.push(msg); } } as any });
+      m.c.attach("s1", "/x"); await m.c.track("s1", 99);
+      const orig = (m.c as any).detect.bind(m.c);
+      (m.c as any).detect = async (s: any) => { if (s.owner) throw new Error("boom"); return orig(s); };
+      await m.c.enable("s1"); await new Promise((r) => setTimeout(r, 20));
+      expect(logs.some((l) => l.includes("starting MR !99 failed: Error: boom"))).toBe(true);
+      expect((m.c as any).s.get("s1").extras[0].timer).toBeDefined(); // the poll takes it from here
+      m.c.dispose();
+    });
+    test("switching to a branch whose own MR is an added one drops the added entry", async () => {
+      let branch = "fix";
+      const { w, c, notes } = two({ resolve: async () => ({ ok: true, provider: w0().provider, repo, branch, branchKey: branch, mrKey: (n: number) => `h/g/p!${n}` }) as any });
+      function w0() { return w; }
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      branch = "other"; (w.provider as any).findChangeRequest = async () => ({ ...w.cr, ...w.other });
+      await (c as any).followBranch((c as any).s.get("s1"));
+      const root = (c as any).s.get("s1");
+      expect(root.cr.number).toBe(99); expect(root.extras).toHaveLength(0);
+      expect(c.view("s1").mrs).toBeUndefined();
+      expect(notes.some((n) => n.includes("is this branch's own merge request now"))).toBe(true);
+    });
+    test("an MR removed while its flush is in flight delivers nothing", async () => {
+      const { w, c, delivered } = two();
+      w.threads = [{ id: "T", resolvable: true, resolved: false, file: "a.ts", line: 1, notes: [{ id: 1, author: "bob", body: "rename", updatedAt: "t", isSelf: false }] }];
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const root = (c as any).s.get("s1"); const extra = root.extras[0];
+      c.setIdle("s1", false); await (c as any).tick(extra); // the added MR has events queued (a failed pipeline and a thread)
+      expect(extra.queue.hasThreadEvents()).toBe(true);
+      const list = (w.provider as any).listThreads; (w.provider as any).listThreads = async () => { await new Promise((r) => setTimeout(r, 20)); return list(); };
+      root.idle = true;
+      const flushing = (c as any).flush(extra); // waits in the thread re-check ...
+      c.untrack("s1", 99); // ... and the user removes the MR meanwhile
+      await flushing;
+      expect(delivered).toHaveLength(0); expect(extra.working).toBe(false);
+    });
+    test("an address is resolved by the forge", async () => {
+      const { w, c } = two();
+      (w.provider as any).resolveChangeRequestUrl = async (u: string) => (u === "http://mr/99" ? { repo, number: 99 } : undefined);
+      c.attach("s1", "/x"); await c.enable("s1");
+      expect((await c.track("s1", "http://mr/99")).number).toBe(99);
+    });
+    test("an MR that ended is dropped, saved or not; the session keeps going", async () => {
+      const saved: any = {};
+      const { w, c, notes } = two({ persist: { getToggle: () => false, setToggle() {}, getMr: () => ({ handled: [], failures: { count: 0 }, hadFailure: false }), setMr() {}, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } } });
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      w.other.state = "merged"; w.other.updatedAt = "ou2";
+      await (c as any).tick((c as any).s.get("s1").extras[0]);
+      expect(c.report("s1").enabled).toBe(true);
+      expect(notes.some((n) => n.includes("merged"))).toBe(true);
+      expect(c.view("s1").mrs).toBeUndefined(); // dropped from the list ...
+      expect(saved.s1 ?? []).toEqual([]); // ... and from what is saved
+      expect(() => c.untrack("s1", 99)).toThrow("not one of");
+    });
+    test("added MRs survive a restart and are switched on and off with the session", async () => {
+      const saved: any = {};
+      const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } };
+      const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
+      first.c.attach("s1", "/x"); await first.c.track("s1", 99);
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
+      second.c.attach("s1", "/x"); await second.c.restore("s1");
+      second.c.view("s1"); await (second.c as any).tick((second.c as any).s.get("s1"));
+      expect(second.c.view("s1").mrs?.map((e) => e.mr.number)).toEqual([56, 99]);
+      await second.c.enable("s1"); second.c.disable("s1");
+      expect(second.c.view("s1").mrs).toHaveLength(2);
+    });
+    test("an MR added while autofix is off is shown (view only) and delivers nothing", async () => {
+      const { c, delivered } = two();
+      c.attach("s1", "/x"); await c.track("s1", 99); c.view("s1");
+      for (const u of [(c as any).s.get("s1"), (c as any).s.get("s1").extras[0]]) await (c as any).tick(u);
+      expect(c.view("s1").mrs![1]!.ci).toBe("failed"); expect(delivered).toHaveLength(0);
+    });
+  });
+  test("CI details of the MR's pipeline: failed jobs by name, counts, and the pipeline address", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "failed", url: "http://p/1" }];
+    w.jobs = [{ id: 11, name: "e2e (2.0.0)", stage: "test", url: "http://j/11", allowFailure: false, status: "failed" }, { id: 12, name: "unit", stage: "test", url: "j", allowFailure: false, status: "success" }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1"));
+    const d = c.view("s1").ciDetail!;
+    expect(d.failed).toEqual([{ name: "e2e (2.0.0)", url: "http://j/11" }]); expect(d.counts.passed).toBe(1); expect(d.pipelineUrl).toBe("http://p/1");
   });
 });

@@ -67,6 +67,8 @@ export function makePersist(store: JsonStore) {
     setToggle: (s: string, b: string, on: boolean) => { const t = store.read<Record<string, boolean>>("toggles.json", {}); t[`${s}|${b}`] = on; store.write("toggles.json", t); },
     getMr: (k: string) => { const m = store.read<any>(`mr-${safeKey(k)}.json`, null); return m ?? { handled: [], failures: { count: 0 }, hadFailure: false }; },
     setMr: (k: string, v: any) => store.write(`mr-${safeKey(k)}.json`, v),
+    getExtras: (sid: string) => store.read<Record<string, { path: string; number: number }[]>>("extras.json", {})[sid] ?? [],
+    setExtras: (sid: string, extras: { path: string; number: number }[]) => { const all = store.read<Record<string, { path: string; number: number }[]>>("extras.json", {}); if (extras.length) all[sid] = extras; else delete all[sid]; store.write("extras.json", all); },
   };
 }
 export const makeLock = (dir: string) => {

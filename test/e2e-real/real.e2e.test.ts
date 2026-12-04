@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMock, type Rule } from "../harness/mock-llm";
 import { startRig, waitFor, type Rig } from "../harness/opencode";
-import { commit, connect, createProject, createUser, startRunner, waitUntil, type Real } from "../harness/gitlab-real";
+import { commit, connect, createMr, createProject, createUser, startRunner, waitUntil, type Real } from "../harness/gitlab-real";
 
 const URL_ = process.env.GITLAB_URL; const CONTAINER = process.env.GITLAB_CONTAINER ?? "gl"; const VERSION = process.env.GITLAB_VERSION ?? "unknown"; const BIN = process.env.OPENCODE_BIN;
 const PORT = Number(process.env.RIG_PORT ?? 4700); const TAG = process.env.E2E_TAG ?? ""; // distinct names let several runs share one GitLab instance
@@ -43,7 +43,7 @@ d(`REAL e2e: GitLab ${VERSION} + opencode ${BIN}`, () => {
     await waitUntil("git clone", async () => { try { execFileSync("git", ["-c", `credential.helper=${helper}`, "clone", "-q", `${URL_}/${proj.path_with_namespace}.git`, wd], { stdio: "pipe" }); return true; } catch (e: any) { try { execFileSync("rm", ["-rf", wd]); } catch {} throw new Error(String(e.stderr ?? e.message).slice(0, 300)); } }, 90_000, 3000);
     git("config", "credential.helper", helper); git("config", "user.email", "bot@example.com"); git("config", "user.name", "bot");
     git("checkout", "-q", "-b", "feat"); writeFileSync(join(wd, "a.txt"), "one\n"); git("add", "."); git("commit", "-qm", "feature"); git("push", "-q", "origin", "feat");
-    const mr = await bot.api("POST", `/projects/${proj.id}/merge_requests`, { source_branch: "feat", target_branch: proj.default_branch, title: "Feature" });
+    const mr = await createMr(bot.api, proj.id, { source_branch: "feat", target_branch: proj.default_branch, title: "Feature" });
     iid = mr.iid;
     patId = (await bot.api("GET", "/personal_access_tokens/self")).id;
     llm = startMock(rules);

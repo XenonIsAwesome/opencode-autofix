@@ -4,22 +4,39 @@
 import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { ciLook, COLORS, emptyText, fmtDelta, mrIcon } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
 import type { Summary } from "./core/view";
 
-const CSS = `
+export const CSS = `
+.af-panel{position:relative;min-height:100%;box-sizing:border-box}
+.af-card+.af-card{border-top:1px solid rgba(127,127,127,.25)}
 .af-card{display:grid;grid-template-columns:auto 1fr auto;column-gap:8px;padding:12px;font-size:13px;line-height:1.3;color:var(--text-strong,inherit);position:relative}
 .af-col{display:flex;flex-direction:column;align-items:center;gap:6px}
 .af-col.mid{align-items:center}
-.af-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.af-title{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;text-decoration:none;cursor:pointer}
+.af-title:hover{text-decoration:underline}
 .af-meta{display:flex;gap:6px;margin-top:3px;font-variant-numeric:tabular-nums;color:var(--text-weak,#8b949e)}
 .af-dots{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:18px;border-radius:4px;color:var(--text-weak,#8b949e)}
 .af-dots:hover{background:rgba(127,127,127,.18)}
+.af-cibtn{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:18px;border-radius:4px}
+.af-cibtn:hover{background:rgba(127,127,127,.18)}
+.af-pop{position:absolute;z-index:60;width:260px;padding:6px;border-radius:12px;background:var(--surface-raised-stronger-non-alpha,#1e1e1e);border:1px solid rgba(127,127,127,.35);box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:13px}
+.af-pop-head{display:flex;align-items:center;justify-content:space-between;padding:6px 8px 8px;color:var(--text-weak,#8b949e)}
+.af-iconbtn{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:22px;border-radius:5px}
+.af-iconbtn:hover{background:rgba(127,127,127,.22);color:var(--text-strong,inherit)}
+.af-pop-row{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border-radius:6px}
+.af-pop-row.link{cursor:pointer}
+.af-pop-row.link:hover{background:rgba(127,127,127,.18)}
+.af-pop-row.weak{color:var(--text-weak,#8b949e)}
+.af-pop-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.af-pop-count{color:var(--text-weak,#8b949e);font-variant-numeric:tabular-nums}
+.af-pop-foot{padding:8px 8px 4px;color:var(--text-weak,#8b949e);font-size:12px}
 .af-ci{width:10px;height:10px;border-radius:50%;box-sizing:border-box}
 .af-ci.hollow{border:2px solid ${COLORS.gray}}
+.af-glyph{display:grid;place-items:center;width:14px;height:14px}
 .af-ci.breathe{animation:af-breathe 1.6s ease-in-out infinite}
 @keyframes af-breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.8)}}
-.af-menu{position:absolute;z-index:50;top:36px;right:12px;min-width:190px;padding:4px;border-radius:8px;background:var(--surface-raised-stronger-non-alpha,#fff);border:1px solid rgba(127,127,127,.35);box-shadow:0 6px 20px rgba(0,0,0,.25)}
+.af-menu{position:absolute;z-index:50;min-width:190px;padding:4px;border-radius:8px;background:var(--surface-raised-stronger-non-alpha,#fff);border:1px solid rgba(127,127,127,.35);box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .af-item{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border-radius:5px;cursor:pointer;font-size:13px}
 .af-item:hover{background:rgba(127,127,127,.18)}
 .af-box{width:14px;height:14px;border:1.5px solid rgba(127,127,127,.8);border-radius:3px;display:grid;place-items:center;font-size:11px;line-height:1}
@@ -44,55 +61,111 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
 }
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
+type Pop = { kind: "menu" | "ci"; mr: number; x: number; y: number };
+const ExtIcon = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>;
+const Arrow = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" /></svg>;
+const FailIcon = (p: { size?: number }) => <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 16 16" fill="none" stroke={COLORS.red} stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" /></svg>;
+const PassIcon = (p: { size?: number }) => <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 16 16" fill="none" stroke={COLORS.green} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.3 8.2l1.9 1.9 3.5-3.7" /></svg>;
+/** One status glyph for the indicator and the checks panel, from one look: a dot (hollow, or breathing while it moves), the pass icon or the fail icon. */
+function Status(props: { look: { color: string; hollow: boolean; breathing: boolean; icon: "dot" | "pass" | "fail" }; size?: number; title?: string; ci?: string; testid?: string }) {
+  return (
+    <Show when={props.look.icon === "dot"} fallback={props.look.icon === "pass" ? <PassIcon size={props.size} /> : <FailIcon size={props.size} />}>
+      <span class="af-ci" classList={{ hollow: props.look.hollow, breathe: props.look.breathing }} style={{ background: props.look.hollow ? "transparent" : props.look.color, "border-color": props.look.color }} title={props.title} data-ci={props.ci} data-testid={props.testid} />
+    </Show>
+  );
+}
+
 export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined }) {
   const { ctx } = props;
   const [sum, setSum] = createSignal<Summary | undefined>();
-  const [menu, setMenu] = createSignal(false);
+  const [pop, setPop] = createSignal<Pop | undefined>();
   const [err, setErr] = createSignal<string | undefined>();
+  let panel!: HTMLDivElement;
   const call = <K extends "summary" | "setEnabled">(name: K, input: any): Promise<Summary> => {
     const rpc = ctx.client.rpc(AutofixRpc);
     return rpc[name](input, props.directory ? { location: { directory: props.directory } } : undefined);
   };
   const refresh = () => { const id = props.sessionID; if (id) void call("summary", { sessionID: id }).then((r) => { setErr(undefined); setSum(r); }).catch((e: any) => setErr(String(e?.message ?? e?.type ?? e))); };
-  createEffect(() => { void props.sessionID; setSum(undefined); setMenu(false); refresh(); });
+  createEffect(() => { void props.sessionID; setSum(undefined); setPop(undefined); refresh(); });
   const poll = setInterval(refresh, 15_000);
   const stop = ctx.client.rpc(AutofixRpc).events.on("changed", (e: any) => { if (e.data?.sessionID === props.sessionID) setSum(e.data.summary); });
-  const close = () => setMenu(false);
-  document.addEventListener("click", close);
-  onCleanup(() => { clearInterval(poll); try { stop?.(); } catch { /* ignore */ } document.removeEventListener("click", close); });
+  const close = () => setPop(undefined);
+  const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+  document.addEventListener("click", close); document.addEventListener("keydown", esc);
+  onCleanup(() => { clearInterval(poll); try { stop?.(); } catch { /* ignore */ } document.removeEventListener("click", close); document.removeEventListener("keydown", esc); });
 
   const toggle = async () => { const s = sum(); if (!s || !props.sessionID) return; setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !s.enabled })); };
+  const open = (url: string) => { ctx.system.openExternal(url); close(); };
+  /** A popup placed at a point of the panel (kept inside its width), or under the element that was clicked. */
+  const at = (kind: Pop["kind"], mr: number, x: number, y: number, width: number): Pop => {
+    const box = panel.getBoundingClientRect();
+    return { kind, mr, x: Math.max(4, Math.min(x - box.left, box.width - width - 4)), y: Math.max(4, Math.min(y - box.top, window.innerHeight - box.top - (kind === "menu" ? 120 : 8))) };
+  };
+  const under = (e: MouseEvent, kind: Pop["kind"], mr: number, width: number) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPop(at(kind, mr, r.right - width, r.bottom + 4, width)); };
+  // Right click anywhere on the panel opens the menu of the card under the cursor, else of the first merge request.
+  const context = (e: MouseEvent) => {
+    const list = entriesOf(sum()); if (!list.length) return;
+    e.preventDefault(); e.stopPropagation();
+    const n = Number((e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr")) || list[0]!.mr.number;
+    setPop(at("menu", n, e.clientX, e.clientY, 190));
+  };
+  const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => e.mr.number === p.mr) : undefined; };
+
   return (
-    <Show when={sum()?.mr} fallback={<div class="af-empty">{err() ? `Autofix is not available: ${err()}` : emptyText(sum())}</div>}>
-      {(mr: () => NonNullable<Summary["mr"]>) => {
-        const look = () => ciLook(sum()!.ci);
-        return (
-          <div class="af-card" data-testid="autofix-mr-card">
-            <div class="af-col" title={`merge request ${mrIcon(mr().state).label}`}><MrGlyph state={mr().state} /></div>
-            <div style={{ "min-width": "0" }}>
-              <div class="af-title" title={mr().title}>{mr().title}</div>
-              <div class="af-meta">
-                <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
-                <span>#{mr().number}</span>
+    <div class="af-panel" ref={panel} on:contextmenu={context} data-testid="autofix-panel">
+      <Show when={entriesOf(sum()).length} fallback={<div class="af-empty">{err() ? `Autofix is not available: ${err()}` : emptyText(sum())}</div>}>
+        <For each={entriesOf(sum())}>{(entry) => {
+          const mr = () => entry.mr;
+          const look = () => ciLook(entry.ci);
+          return (
+            <div class="af-card" data-testid="autofix-mr-card" data-mr={mr().number}>
+              <div class="af-col" title={`merge request ${mrIcon(mr().state).label}`}><MrGlyph state={mr().state} /></div>
+              <div style={{ "min-width": "0" }}>
+                <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }} on:auxclick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open(mr().url); }}>{mr().title}</a>
+                <div class="af-meta">
+                  <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
+                  <span>#{mr().number}</span>
+                </div>
               </div>
-            </div>
-            <div class="af-col mid">
-              <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); setMenu(!menu()); }}><Dots /></button>
-              <span class="af-ci" classList={{ hollow: look().hollow, breathe: look().breathing }} style={{ background: look().hollow ? "transparent" : look().color }} title={sum()!.ciLabel} data-ci={sum()!.ci} data-testid="autofix-ci" />
-            </div>
-            <Show when={menu()}>
-              <div class="af-menu" role="menu" on:click={(e: MouseEvent) => e.stopPropagation()}>
-                <button type="button" class="af-item" role="menuitem" on:click={() => { ctx.system.openExternal(mr().url); close(); }}>Open on GitLab</button>
-                <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(mr().url); close(); }}>Copy Link</button>
-                <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
-                  <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
+              <div class="af-col mid">
+                <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "menu" && pop()!.mr === mr().number) close(); else under(e, "menu", mr().number, 190); }}><Dots /></button>
+                <button type="button" class="af-cibtn" aria-label="Checks" data-testid="autofix-ci-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "ci" && pop()!.mr === mr().number) close(); else under(e, "ci", mr().number, 260); }}>
+                  <span class="af-glyph" title={entry.ciLabel} data-ci={entry.ci} data-testid="autofix-ci"><Status look={look()} size={16} /></span>
                 </button>
               </div>
-            </Show>
-          </div>
-        );
-      }}
-    </Show>
+            </div>
+          );
+        }}</For>
+      </Show>
+      <Show when={pop()?.kind === "menu" && current()}>
+        <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
+          <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
+          <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(current()!.mr.url); close(); }}>Copy Link</button>
+          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
+            <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
+          </button>
+        </div>
+      </Show>
+      <Show when={pop()?.kind === "ci" && current()}>
+        {(() => {
+          const view = () => ciPanel(current()!.ciDetail);
+          return (
+            <div class="af-pop" role="dialog" aria-label="Checks" data-testid="autofix-checks" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()}>
+              <div class="af-pop-head">
+                <span>Checks</span>
+                <Show when={view().pipelineUrl}><button type="button" class="af-iconbtn" aria-label="Open pipeline" title="Open pipeline" data-testid="autofix-pipeline-link" on:click={() => open(view().pipelineUrl!)}><ExtIcon /></button></Show>
+              </div>
+              <Show when={!view().failed.length && !view().rows.length}><div class="af-pop-row weak">{current()!.ciLabel}</div></Show>
+              <For each={view().failed}>{(j) => (
+                <button type="button" class="af-pop-row link" data-testid="autofix-failed-job" on:click={() => { if (j.url) open(j.url); }}><span class="af-glyph"><Status look={bucketLook("failed")} /></span><span class="af-pop-name">{j.name}</span><Arrow /></button>
+              )}</For>
+              <For each={view().rows}>{(r) => <div class="af-pop-row" data-testid="autofix-ci-row"><span class="af-glyph"><Status look={bucketLook(r.kind)} /></span><span class="af-pop-name">{r.label}</span><span class="af-pop-count">{r.count}</span></div>}</For>
+              <Show when={view().summary}><div class="af-pop-foot">{view().summary}</div></Show>
+            </div>
+          );
+        })()}
+      </Show>
+    </div>
   );
 }
 

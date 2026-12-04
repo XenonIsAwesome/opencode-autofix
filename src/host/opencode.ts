@@ -77,7 +77,7 @@ export function createPlugin() {
       const fmt = (id: string) => {
         const r = controller.report(id);
         const ago = r.lastPollOk ? `${Math.round((Date.now() - r.lastPollOk) / 1000)}s ago` : "never";
-        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.host ? `host: ${r.host}` : "", r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...degraded.map((d) => `degraded: ${d}`), ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
+        return [`autofix: ${r.status}${r.enabled ? "" : " (off)"}`, r.host ? `host: ${r.host}` : "", r.mr ? `MR !${r.mr.number} ${r.mr.title} ${r.mr.url}` : "MR: none", ...r.added.map((m) => `also watching MR !${m.number} ${m.title} ${m.url}`), `pipeline: ${r.pipeline ?? "none"}`, `last poll ok: ${ago}`, `attempts: ${r.attempts}/${r.maxAttempts}`, r.detail ? `detail: ${r.detail}` : "", `mode: ${caps.idleHook ? "idle hook" : "events"}, plugin ${VERSION}`, ...degraded.map((d) => `degraded: ${d}`), ...cfg().errors.map((e) => `config error: ${e}`)].filter(Boolean).join("\n");
       };
 
       const run = async (sessionID: string, args: string) => {
@@ -91,6 +91,19 @@ export function createPlugin() {
           case "poll": await controller.pollNow(sessionID); break;
           case "resume": controller.resume(sessionID); break;
           case "mr": { const n = Number(rest[0]); if (Number.isInteger(n) && n > 0) await controller.pin(sessionID, n); else await say(sessionID, "usage: /autofix mr <iid>", "autofix usage"); break; }
+          case "add": {
+            if (!rest[0]) { await say(sessionID, "usage: /autofix add <iid|merge request address>", "autofix usage"); return; }
+            const r = await controller.track(sessionID, rest[0]); // the same call as the autofix_add_mr tool
+            await say(sessionID, `Now also watching MR !${r.number} (${r.state}): ${r.title}\n${r.url}`, "autofix add");
+            break;
+          }
+          case "remove": {
+            const n = Number((rest[0] ?? "").replace("!", ""));
+            if (!Number.isInteger(n) || n <= 0) { await say(sessionID, "usage: /autofix remove <iid>", "autofix usage"); return; }
+            controller.untrack(sessionID, n);
+            await say(sessionID, `No longer watching MR !${n}.`, "autofix remove");
+            break;
+          }
           case "login": case "logout": case "auth": {
             const sub = cmd === "auth" ? "status" : cmd;
             let host = rest.find((a) => !a.startsWith("--") && a !== "status");
@@ -113,13 +126,13 @@ export function createPlugin() {
             await say(sessionID, [`To authenticate with ${host} (a token is never typed into the chat):`, `1. Easiest: run \`opencode-autofix login ${host}\` in a terminal (or \`bun <path>/opencode-autofix.js login ${host}\`) and paste a personal access token with scope api.`, "2. Or set OPENCODE_AUTOFIX_GITLAB_TOKEN (or GITLAB_TOKEN) before starting opencode.", "3. Or run `glab auth login --hostname " + host + "`.", `OAuth: register a public application on ${host} (scope api) and set hosts.${host}.oauthClientId, then run /autofix login again. See docs/AUTH.md.`].join("\n"), "autofix login");
             return;
           }
-          default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|login|logout|auth status]", "autofix usage"); return;
+          default: await say(sessionID, "usage: /autofix [on|off|status|poll|resume|mr <iid>|add <iid|address>|remove <iid>|login|logout|auth status]", "autofix usage"); return;
         }
         await say(sessionID, fmt(sessionID), "autofix status");
       };
 
       ctx.command.transform((editor: any) => editor.add({
-        name: "autofix", description: "Watch this branch's GitLab MR and fix CI failures and review comments (/autofix on|off|status|poll|resume|mr <iid>)",
+        name: "autofix", description: "Watch this branch's GitLab MR and fix CI failures and review comments (/autofix on|off|status|poll|resume|mr <iid>|add <iid|address>|remove <iid>)",
         execute: async (input: any) => { try { await run(String(input.sessionID), textOf(input.prompt).replace(/^\/?autofix\s*/, "")); } catch (e: any) { write("error", `command failed: ${e?.stack ?? e}`); await say(String(input.sessionID), `autofix error: ${redact(String(e?.message ?? e))}`, "autofix error"); } },
       }));
 
@@ -131,11 +144,14 @@ export function createPlugin() {
         execute: async (a: any, c: any) => { await ensure(String(c.sessionID)); try { const r = await fn(String(c.sessionID), a); return { content: redact(typeof r === "string" ? r : JSON.stringify(r, null, 2)) }; } catch (e: any) { return { content: `error: ${redact(String(e?.message ?? e))}` }; } },
       });
       ctx.tool.transform((editor: any) => {
-        editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({}), (s) => controller.mrStatus(s)));
-        editor.add(tool("autofix_job_log", "More lines of a CI job log than the autofix message contained.", J({ jobId: { type: "number" }, lines: { type: "number" } }, ["jobId"]), (s, a) => controller.jobLog(s, a.jobId, a.lines ?? 500)));
-        editor.add(tool("autofix_reply", "Reply in a merge request thread.", J({ threadId: { type: "string" }, body: { type: "string" } }, ["threadId", "body"]), async (s, a) => { await controller.reply(s, a.threadId, a.body); return "replied"; }));
-        editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" } }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId); return "resolved"; }));
-        editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" } }, ["body"]), async (s, a) => { await controller.comment(s, a.body); return "posted"; }));
+        const MR = { mr: { type: "number", description: "A merge request added with autofix_add_mr. Omit for the branch's own." } };
+        editor.add(tool("autofix_mr_status", "Current merge request, pipeline summary and unresolved threads.", J({ ...MR }), (s, a) => controller.mrStatus(s, a.mr)));
+        editor.add(tool("autofix_job_log", "More lines of a CI job log than the autofix message contained.", J({ jobId: { type: "number" }, lines: { type: "number" }, ...MR }, ["jobId"]), (s, a) => controller.jobLog(s, a.jobId, a.lines ?? 500, a.mr)));
+        editor.add(tool("autofix_reply", "Reply in a merge request thread.", J({ threadId: { type: "string" }, body: { type: "string" }, ...MR }, ["threadId", "body"]), async (s, a) => { await controller.reply(s, a.threadId, a.body, a.mr); return "replied"; }));
+        editor.add(tool("autofix_resolve_thread", "Resolve a merge request thread. Only when your change fixes the point.", J({ threadId: { type: "string" }, ...MR }, ["threadId"]), async (s, a) => { await controller.resolveThread(s, a.threadId, a.mr); return "resolved"; }));
+        editor.add(tool("autofix_comment", "Post a top-level merge request comment (short fix summary).", J({ body: { type: "string" }, ...MR }, ["body"]), async (s, a) => { await controller.comment(s, a.body, a.mr); return "posted"; }));
+        editor.add(tool("autofix_add_mr", "Also watch another merge request in this conversation (CI failures and review comments of it reach you like those of the branch's merge request). It shows in the user's merge request panel. Only merge requests of this project can be added: pass its number, or its web address.", J({ mr: { type: "string", description: "Number (12 or !12) or the web address of the merge request." } }, ["mr"]), async (s, a) => { const r = await controller.track(s, a.mr); return `now watching MR !${r.number} (${r.state}): ${r.title}\n${r.url}\nPass mr: ${r.number} to the other autofix_* tools to act on it.`; }));
+        editor.add(tool("autofix_remove_mr", "Stop watching a merge request added with autofix_add_mr.", J({ mr: { type: "number" } }, ["mr"]), async (s, a) => { controller.untrack(s, a.mr); return `no longer watching MR !${a.mr}`; }));
       });
 
       // Sidebar channel (TUI and desktop UI plugins call these). Optional: a host without `ctx.rpc` just has no sidebar.
