@@ -6,7 +6,8 @@ describe("naming merge requests of other projects", () => {
   const foreign = { ...own, ref: "x/other!7", project: "x/other", added: true };
   test("a merge request of the session's project keeps its short form, one of another project names its project", () => {
     expect([mrRef(own), mrName(own), mrShortId(own)]).toEqual(["7", "!7", "#7"]); // also what an older plugin version sends (no ref)
-    expect([mrRef(foreign), mrName(foreign), mrShortId(foreign)]).toEqual(["x/other!7", "x/other!7", "x/other #7"]);
+    expect(mrShortId({ ...foreign, project: "grp/sub/deep-proj" })).toBe("deep-proj #7"); // only the project's name, not the group path
+    expect([mrRef(foreign), mrName(foreign), mrShortId(foreign)]).toEqual(["x/other!7", "other!7", "other #7"]);
   });
 });
 

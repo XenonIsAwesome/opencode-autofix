@@ -74,10 +74,10 @@ describe("TUI MR section", () => {
     const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 12 });
     await tick(); await t.renderOnce();
     const f = t.captureCharFrame().split("\n");
-    expect(f.join("\n")).toContain("x/other #7"); expect(f.join("\n")).toContain("+ add merge request");
+    expect(f.join("\n")).toContain("other #7"); expect(f.join("\n")).not.toContain("x/other"); expect(f.join("\n")).toContain("+ add merge request");
     const dots = f.map((l, i) => [l.indexOf("···"), i] as const).filter(([x]) => x >= 0);
     await t.mockMouse.click(dots[1]![0], dots[1]![1]); await tick(); // the menu of the second row
-    expect(dialogs[0].title).toBe("MR x/other!7");
+    expect(dialogs[0].title).toBe("MR other!7");
     expect(dialogs[0].options.map((o: any) => o.value)).toEqual(["open", "copy", "toggle", "default", "remove", "add"]);
     expect(calls).toEqual([["remove", { sessionID: "s", ref: "x/other!7" }]]);
     dialogs.length = 0; calls.length = 0;
