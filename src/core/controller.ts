@@ -135,6 +135,8 @@ export class Controller {
       const refused = (e: unknown) => { const c = (e as any)?.cause ?? e; return c instanceof HttpError && [401, 403, 410, 422].includes(c.status); };
       for (const x of [...s.unrestored]) {
         try {
+          // A hand-edited or corrupted saved entry must not reach the forge, whatever the provider does with the path.
+          if (!validProjectPath(x.path)) throw new PermanentError(`not a valid project path: ${String(x.path).slice(0, 80)}`);
           const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
           if (!repo) throw new PermanentError(`project ${x.path} not found`);
           await this.addUnit(s, res, repo, x.number, true, x.by ?? "user"); done.add(mk(x.path, x.number));
@@ -299,7 +301,8 @@ export class Controller {
   /** Stop watching a merge request that was added with track. The branch's own merge request cannot be removed. */
   untrack(id: string, ref: number | string, by: "user" | "agent" = "user") {
     const root = this.sess(id);
-    const u = this.find(root, ref);
+    const found = this.find(root, ref);
+    const u = found === root ? undefined : found; // the branch's own merge request is not an added one: it falls through to "not one of the merge requests added"
     // What the user added is theirs to remove: a prompt-injected agent must not be able to stop watches the user set up.
     if (u && by === "agent" && (u.addedBy ?? "user") === "user") throw new Error(`MR ${String(ref).trim()} was added by the user, so only the user can remove it (/autofix remove).`);
     const i = u ? root.extras.indexOf(u) : -1;

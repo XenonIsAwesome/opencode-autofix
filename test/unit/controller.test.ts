@@ -696,6 +696,22 @@ describe("merge requests of other projects", () => {
     c.untrack("s1", "13", "agent"); c.untrack("s1", "12");
     expect(sess.unrestored).toEqual([]);
   });
+  test("the branch's own merge request is not an added one, for the agent as for the user", async () => {
+    const { c } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    expect(() => c.untrack("s1", "56", "agent")).toThrow("not one of the merge requests added");
+    expect(() => c.untrack("s1", "56")).toThrow("not one of the merge requests added");
+  });
+  test("a saved entry with a malformed project path is dropped on restore without reaching the forge", async () => {
+    const saved: Record<string, any[]> = { s1: [{ path: "x/../g/p", number: 7, by: "user" }, { path: "x//other", number: 8 }, { path: "x/other", number: 7, by: "user" }] };
+    const { w, c, notes } = cross();
+    (c as any).d.persist = { ...(c as any).d.persist, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any[]) => { saved[s] = e; } };
+    c.attach("s1", "/x"); await c.restore("s1");
+    expect(w.asked).toEqual(["x/other"]); // only the well-formed entry was looked up
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
+    expect(notes.some((n) => n.startsWith("warning:Dropped the saved merge request"))).toBe(true);
+  });
   test("messages name the project of a merge request that is being added twice", async () => {
     const { c } = cross();
     c.attach("s1", "/x"); await c.enable("s1");
