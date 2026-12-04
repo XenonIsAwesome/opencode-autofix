@@ -696,6 +696,17 @@ describe("merge requests of other projects", () => {
     c.untrack("s1", "13", "agent"); c.untrack("s1", "12");
     expect(sess.unrestored).toEqual([]);
   });
+  test("a project path that differs from the forge's spelling only in case is still the session's own project", async () => {
+    const { w, c } = cross();
+    const p = w.provider as any;
+    p.findRepo = async (path: string) => ({ host: "h", path }); // the forge hands the path back as typed
+    p.getChangeRequest = async (r: any, n: number) => ({ ...w.cr, repo: r, number: n, title: `t${n}`, url: `http://x/${n}` });
+    c.attach("s1", "/x"); await c.enable("s1");
+    const r = await c.track("s1", "G/P!7", "user");
+    expect(r.ref).toBe("7"); // bare: it is the session's own project
+    expect((c as any).s.get("s1").extras[0].mrKey).toBe("h/g/p!7"); // the same key (lock, duplicate check) as typed in lower case
+    await expect(c.track("s1", "g/p!7", "user")).rejects.toThrow("already watched");
+  });
   test("the branch's own merge request is not an added one, for the agent as for the user", async () => {
     const { c } = cross();
     c.attach("s1", "/x"); await c.enable("s1");

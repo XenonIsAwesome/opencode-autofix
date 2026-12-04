@@ -74,6 +74,8 @@ class EndedError extends Error { constructor() { super("merge request ended"); }
 class PermanentError extends Error {}
 /** Identity of a merge request in a session: iids repeat across projects, so the project is part of it. */
 const mk = (path: string, n: number) => `${path.toLowerCase()}!${n}`;
+/** Project paths are compared without regard to case everywhere (a typed or saved path may differ from the forge's spelling). */
+const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** Failed attempts after which a saved MR that still cannot be restored is given up on. */
 const RESTORE_MAX_TRIES = 10;
 
@@ -137,11 +139,11 @@ export class Controller {
         try {
           // A hand-edited or corrupted saved entry must not reach the forge, whatever the provider does with the path.
           if (!validProjectPath(x.path)) throw new PermanentError(`not a valid project path: ${String(x.path).slice(0, 80)}`);
-          const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
+          const repo = samePath(x.path, res.repo.path) ? res.repo : await res.provider.findRepo(x.path);
           if (!repo) throw new PermanentError(`project ${x.path} not found`);
           await this.addUnit(s, res, repo, x.number, true, x.by ?? "user"); done.add(mk(x.path, x.number));
         } catch (e) {
-          const id = mk(x.path, x.number); const label = x.path === res.repo.path ? `!${x.number}` : `${x.path}!${x.number}`;
+          const id = mk(x.path, x.number); const label = samePath(x.path, res.repo.path) ? `!${x.number}` : `${x.path}!${x.number}`;
           if (e instanceof EndedError) { done.add(id); changed = true; }
           else if (e instanceof PermanentError || (refused(e) && tries.set(id, (tries.get(id) ?? 0) + 1).get(id)! >= RESTORE_MAX_TRIES)) {
             // gone, refused, already watched, or out of tries: stop retrying and forget it; say so unless the number is watched anyway
@@ -337,7 +339,7 @@ export class Controller {
     try { return await this.addUnitReserved(root, res, repo, number, restoring, by); } finally { adding.delete(id); }
   }
   private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent"): Promise<Sess> {
-    const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
+    const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
     if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
@@ -366,7 +368,7 @@ export class Controller {
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
-      const key = s.pinnedRepo && s.pinnedRepo.path !== res.repo.path ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
+      const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
