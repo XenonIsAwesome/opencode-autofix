@@ -1,10 +1,10 @@
 /** @jsxImportSource solid-js */
 // Desktop UI plugin (opencode 2.4+; ./gui-experimental). A pinned side-panel tab "Merge request" with the MR card.
 // Layout: [branch icon] [⋮ / CI circle] [title / +add −del #iid]. All data comes from the server plugin over RPC.
-import { Panel, Plugin, Style } from "@opencode/plugin/gui";
+import { Panel, Plugin, SettingsPage, Style } from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrRef, mrShortId } from "./ui/model";
 import type { Summary } from "./core/view";
 
 export const CSS = `
@@ -41,6 +41,11 @@ export const CSS = `
 .af-item:hover{background:rgba(127,127,127,.18)}
 .af-box{width:14px;height:14px;border:1.5px solid rgba(127,127,127,.8);border-radius:3px;display:grid;place-items:center;font-size:11px;line-height:1}
 .af-box.on{background:${COLORS.green};border-color:${COLORS.green};color:#fff}
+.af-add{padding:8px 12px;border-top:1px solid rgba(127,127,127,.25);font-size:13px}
+.af-addbtn{all:unset;cursor:pointer;color:var(--text-weak,#8b949e)}
+.af-addbtn:hover{color:var(--text-strong,inherit);text-decoration:underline}
+.af-input{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.4);background:transparent;color:inherit;font:inherit}
+.af-err{margin-top:4px;color:#f85149;font-size:12px}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
 
@@ -61,7 +66,7 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
 }
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
-type Pop = { kind: "menu" | "ci"; mr: number; x: number; y: number };
+type Pop = { kind: "menu" | "ci"; mr: string; x: number; y: number };
 const ExtIcon = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>;
 const Arrow = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" /></svg>;
 const FailIcon = (p: { size?: number }) => <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 16 16" fill="none" stroke={COLORS.red} stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" /></svg>;
@@ -81,7 +86,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   const [pop, setPop] = createSignal<Pop | undefined>();
   const [err, setErr] = createSignal<string | undefined>();
   let panel!: HTMLDivElement;
-  const call = <K extends "summary" | "setEnabled">(name: K, input: any): Promise<Summary> => {
+  const call = <K extends "summary" | "setEnabled" | "addMr" | "removeMr">(name: K, input: any): Promise<Summary> => {
     const rpc = ctx.client.rpc(AutofixRpc);
     return rpc[name](input, props.directory ? { location: { directory: props.directory } } : undefined);
   };
@@ -97,19 +102,27 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   const toggle = async () => { const s = sum(); if (!s || !props.sessionID) return; setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !s.enabled })); };
   const open = (url: string) => { ctx.system.openExternal(url); close(); };
   /** A popup placed at a point of the panel (kept inside its width), or under the element that was clicked. */
-  const at = (kind: Pop["kind"], mr: number, x: number, y: number, width: number): Pop => {
+  const at = (kind: Pop["kind"], mr: string, x: number, y: number, width: number): Pop => {
     const box = panel.getBoundingClientRect();
     return { kind, mr, x: Math.max(4, Math.min(x - box.left, box.width - width - 4)), y: Math.max(4, Math.min(y - box.top, window.innerHeight - box.top - (kind === "menu" ? 120 : 8))) };
   };
-  const under = (e: MouseEvent, kind: Pop["kind"], mr: number, width: number) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPop(at(kind, mr, r.right - width, r.bottom + 4, width)); };
+  const under = (e: MouseEvent, kind: Pop["kind"], mr: string, width: number) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setPop(at(kind, mr, r.right - width, r.bottom + 4, width)); };
   // Right click anywhere on the panel opens the menu of the card under the cursor, else of the first merge request.
   const context = (e: MouseEvent) => {
     const list = entriesOf(sum()); if (!list.length) return;
     e.preventDefault(); e.stopPropagation();
-    const n = Number((e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr")) || list[0]!.mr.number;
+    const n = (e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr") || mrRef(list[0]!.mr);
     setPop(at("menu", n, e.clientX, e.clientY, 190));
   };
-  const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => e.mr.number === p.mr) : undefined; };
+  const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
+  // Merge requests of this project or of another one (group/project!number, a number or an address) are added here; the agent adds its own through its tool.
+  const [adding, setAdding] = createSignal(false);
+  const [addErr, setAddErr] = createSignal<string | undefined>();
+  const submit = async (input: HTMLInputElement) => {
+    const ref = input.value.trim(); const id = props.sessionID; if (!ref || !id) return;
+    try { setSum(await call("addMr", { sessionID: id, ref })); setAddErr(undefined); setAdding(false); } catch (e: any) { setAddErr(String(e?.message ?? e?.type ?? e)); }
+  };
+  const remove = async (e: { mr: { added?: boolean } & any }) => { const id = props.sessionID; if (!id) return; close(); try { setSum(await call("removeMr", { sessionID: id, ref: mrRef(e.mr) })); } catch (err: any) { setAddErr(String(err?.message ?? err)); } };
 
   return (
     <div class="af-panel" ref={panel} on:contextmenu={context} data-testid="autofix-panel">
@@ -118,18 +131,18 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
           const mr = () => entry.mr;
           const look = () => ciLook(entry.ci);
           return (
-            <div class="af-card" data-testid="autofix-mr-card" data-mr={mr().number}>
+            <div class="af-card" data-testid="autofix-mr-card" data-mr={mrRef(mr())}>
               <div class="af-col" title={`merge request ${mrIcon(mr().state).label}`}><MrGlyph state={mr().state} /></div>
               <div style={{ "min-width": "0" }}>
                 <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }} on:auxclick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open(mr().url); }}>{mr().title}</a>
                 <div class="af-meta">
                   <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
-                  <span>#{mr().number}</span>
+                  <span title={mr().project ? `Project ${mr().project}` : undefined}>{mrShortId(mr())}</span>
                 </div>
               </div>
               <div class="af-col mid">
-                <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "menu" && pop()!.mr === mr().number) close(); else under(e, "menu", mr().number, 190); }}><Dots /></button>
-                <button type="button" class="af-cibtn" aria-label="Checks" data-testid="autofix-ci-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "ci" && pop()!.mr === mr().number) close(); else under(e, "ci", mr().number, 260); }}>
+                <button type="button" class="af-dots" aria-label="Merge request actions" data-testid="autofix-menu-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "menu" && pop()!.mr === mrRef(mr())) close(); else under(e, "menu", mrRef(mr()), 190); }}><Dots /></button>
+                <button type="button" class="af-cibtn" aria-label="Checks" data-testid="autofix-ci-button" on:click={(e: MouseEvent) => { e.stopPropagation(); if (pop()?.kind === "ci" && pop()!.mr === mrRef(mr())) close(); else under(e, "ci", mrRef(mr()), 260); }}>
                   <span class="af-glyph" title={entry.ciLabel} data-ci={entry.ci} data-testid="autofix-ci"><Status look={look()} size={16} /></span>
                 </button>
               </div>
@@ -137,6 +150,12 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
           );
         }}</For>
       </Show>
+      <div class="af-add" on:click={(e: MouseEvent) => e.stopPropagation()}>
+        <Show when={adding()} fallback={<button type="button" class="af-addbtn" data-testid="autofix-add" on:click={() => { setAddErr(undefined); setAdding(true); }}>+ Add merge request</button>}>
+          <input class="af-input" data-testid="autofix-add-input" placeholder="group/project!123, number or address" ref={(el: HTMLInputElement) => setTimeout(() => el.focus())} on:keydown={(e: KeyboardEvent) => { e.stopPropagation(); if (e.key === "Enter") void submit(e.currentTarget as HTMLInputElement); else if (e.key === "Escape") { setAdding(false); setAddErr(undefined); } }} />
+        </Show>
+        <Show when={addErr()}><div class="af-err" data-testid="autofix-add-error">{addErr()}</div></Show>
+      </div>
       <Show when={pop()?.kind === "menu" && current()}>
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
@@ -144,6 +163,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
           <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
             <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
           </button>
+          <Show when={current()!.mr.added}><button type="button" class="af-item" role="menuitem" data-testid="autofix-remove" on:click={() => void remove(current()!)}>Stop watching</button></Show>
         </div>
       </Show>
       <Show when={pop()?.kind === "ci" && current()}>
@@ -169,9 +189,32 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   );
 }
 
+/** The "Auto-Fix on by default" row of the desktop settings (General page). The setting lives in the plugin's state, so it applies to every project. */
+export function DefaultRow(props: { ctx: any }) {
+  const { ctx } = props;
+  const [on, setOn] = createSignal<boolean | undefined>();
+  const [err, setErr] = createSignal<string | undefined>();
+  const rpc = () => ctx.client.rpc(AutofixRpc);
+  void rpc().settings({}).then((r: any) => setOn(!!r.defaultEnabled)).catch((e: any) => setErr(String(e?.message ?? e?.type ?? e)));
+  const flip = async (v: boolean) => { setOn(v); try { const r = await rpc().setSettings({ defaultEnabled: v }); setOn(!!r.defaultEnabled); setErr(undefined); } catch (e: any) { setOn(!v); setErr(String(e?.message ?? e?.type ?? e)); } };
+  return (
+    <ctx.ui.SettingsRow id="autofix-default" title="Auto-Fix on by default" description={err() ? `Not available: ${err()}` : "Start Auto-Fix by itself on every branch you have not chosen for yet. A branch where you turned it off stays off."}>
+      <ctx.ui.Switch label="Auto-Fix on by default" hideLabel checked={!!on()} disabled={on() === undefined} onChange={(v: boolean) => void flip(v)} />
+    </ctx.ui.SettingsRow>
+  );
+}
+
 export default Plugin.define({
   setup(ctx: any) {
     ctx.add(Style, CSS);
+    // The settings panel: a section on the General page. Hosts without SettingsPage (older desktop) just do not get it; the toggle is also `/autofix default on|off`.
+    try {
+      ctx.add(SettingsPage, {
+        id: "autofix", page: "general", title: "Auto-Fix",
+        entries: [{ id: "autofix-default", title: "Auto-Fix on by default", description: "Start Auto-Fix by itself on branches you have not chosen for", keywords: "autofix merge request gitlab ci default automatic" }],
+        render: () => <ctx.ui.SettingsSection title="Auto-Fix"><DefaultRow ctx={ctx} /></ctx.ui.SettingsSection>,
+      });
+    } catch { /* an older desktop has no settings pages */ }
     const tab = { id: "mr", title: "Merge request", pinned: true as const, closable: false as const, label: () => <span>Merge request</span> };
     ctx.add(Panel, {
       id: "mr", region: "side", width: "narrow",

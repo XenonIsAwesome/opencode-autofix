@@ -7,6 +7,12 @@ export type CiState = "unknown" | "running" | "stuck" | "running-failing" | "fai
 export interface MrView {
   number: number; title: string; url: string; state: "open" | "merged" | "closed";
   additions?: number; deletions?: number;
+  /** How a tool or command names it: the number in the session's own project, `group/project!number` in another. Absent from an older plugin version (use `number`). */
+  ref?: string;
+  /** The project of a merge request that is not in the session's own project (cross-project); absent for the project's own. */
+  project?: string;
+  /** Added to the session (by the user or the agent), not the branch's own: can be removed from the list. */
+  added?: boolean;
 }
 /** One job of the MR's pipeline, as the CI popover lists it. */
 export interface CiJob { name: string; url: string }

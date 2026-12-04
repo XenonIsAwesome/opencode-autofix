@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { bucketLook, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon } from "../../src/ui/model";
+import { bucketLook, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon, mrName, mrRef, mrShortId } from "../../src/ui/model";
+
+describe("naming merge requests of other projects", () => {
+  const own = { number: 7, title: "t", url: "u", state: "open" as const };
+  const foreign = { ...own, ref: "x/other!7", project: "x/other", added: true };
+  test("a merge request of the session's project keeps its short form, one of another project names its project", () => {
+    expect([mrRef(own), mrName(own), mrShortId(own)]).toEqual(["7", "!7", "#7"]); // also what an older plugin version sends (no ref)
+    expect([mrRef(foreign), mrName(foreign), mrShortId(foreign)]).toEqual(["x/other!7", "x/other!7", "x/other #7"]);
+  });
+});
 
 describe("sidebar presentation rules", () => {
   test("MR icon color: open green, merged purple, closed red, and the shapes differ", () => {

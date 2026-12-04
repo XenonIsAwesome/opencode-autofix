@@ -63,6 +63,7 @@ export async function projectPathFor(dir: string, cfg: Config, exec: Exec): Prom
 
 export function makePersist(store: JsonStore) {
   return {
+    hasToggle: (s: string, b: string) => `${s}|${b}` in store.read<Record<string, boolean>>("toggles.json", {}),
     getToggle: (s: string, b: string) => !!store.read<Record<string, boolean>>("toggles.json", {})[`${s}|${b}`],
     setToggle: (s: string, b: string, on: boolean) => { const t = store.read<Record<string, boolean>>("toggles.json", {}); t[`${s}|${b}`] = on; store.write("toggles.json", t); },
     getMr: (k: string) => { const m = store.read<any>(`mr-${safeKey(k)}.json`, null); return m ?? { handled: [], failures: { count: 0 }, hadFailure: false }; },

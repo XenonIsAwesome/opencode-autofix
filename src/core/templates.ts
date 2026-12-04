@@ -2,7 +2,7 @@
 import type { AutofixEvent } from "./events";
 import { redact } from "./redact";
 
-export interface MessageContext { number: number; branch: string; headSha: string; url: string; tailLines: number; /** set for a merge request that was added to the session (not the branch's own): its tools need the number */ tool?: { mr: number } }
+export interface MessageContext { number: number; branch: string; headSha: string; url: string; tailLines: number; /** set for a merge request that was added to the session (not the branch's own): its tools need the number */ tool?: { mr: string | number }; /** the project of an added merge request that is in another project than the session's */ project?: string }
 
 const PIPELINE_STEPS = `What to do:
 1. Sync first: git fetch, and rebase or pull if the branch is behind its remote.
@@ -22,8 +22,8 @@ Resolve the thread with autofix_resolve_thread ONLY when your change fixes the p
 If the comment is ambiguous, reply with a clarifying question instead of guessing.`;
 
 export function renderBatch(events: AutofixEvent[], c: MessageContext): string {
-  const added = c.tool ? `\nThis merge request was added to the session: pass mr: ${c.tool.mr} to every autofix_* tool. Branch ${c.branch} is not necessarily the checked-out one: check it out (a separate git worktree if the current checkout has other work) before changing code.` : "";
-  const head = `[opencode-autofix] MR !${c.number} (branch ${c.branch}, head ${c.headSha.slice(0, 7)})\n${c.url}${added}`;
+  const added = c.tool ? `\nThis merge request was added to the session: pass mr: ${/^\d+$/.test(String(c.tool.mr)) ? c.tool.mr : JSON.stringify(c.tool.mr)} to every autofix_* tool.${c.project ? ` It belongs to project ${c.project}, not to this session's own project: its code is in a different repository, so clone or locate that repository before changing anything.` : ""} Branch ${c.branch} is not necessarily the checked-out one: check it out (a separate git worktree if the current checkout has other work) before changing code.` : "";
+  const head = `[opencode-autofix] MR ${c.project ? `${c.project}!` : "!"}${c.number} (branch ${c.branch}, head ${c.headSha.slice(0, 7)})\n${c.url}${added}`;
   const blocks: string[] = [];
   for (const e of events) {
     if (e.kind === "conflict") blocks.push(`Merge conflict: ${e.source} cannot merge into ${e.target}.${e.files?.length ? `\nConflicting files: ${e.files.join(", ")}` : ""}\n\n${CONFLICT_STEPS}`);

@@ -31,9 +31,9 @@ export interface ForgeProvider {
   getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
   /**
    * Parse the web address of a change request on this forge into its repo and number, or undefined when it is not one of this forge or not in one of
-   * `allowedPaths`. SECURITY BOUNDARY: the address comes from the agent, so a project outside `allowedPaths` must be refused before any lookup of it.
+   * `allowedPaths`. SECURITY BOUNDARY: the address comes from the agent, so a project that `allow` (a list of project paths, or a predicate) rejects must be refused before any lookup of it.
    */
-  resolveChangeRequestUrl?(url: string, allowedPaths: string[]): Promise<{ repo: RepoRef; number: number } | undefined>;
+  resolveChangeRequestUrl?(url: string, allow: string[] | ((projectPath: string) => boolean)): Promise<{ repo: RepoRef; number: number } | undefined>;
   /** Added/removed line counts of the change request (cheap to skip: optional). */
   diffStats?(repo: RepoRef, number: number): Promise<DiffStats | undefined>;
   listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]>;

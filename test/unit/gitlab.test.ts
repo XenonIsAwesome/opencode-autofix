@@ -117,6 +117,10 @@ describe("gitlab provider (fake server)", () => {
     expect(await p.resolveChangeRequestUrl(`${base}/grp/proj/-/merge_requests/3`, ["grp/proj"])).toEqual({ repo: { host: new URL(base).host, path: "grp/proj" }, number: 3 });
     expect(await p.resolveChangeRequestUrl(`${base}/other/private/-/merge_requests/3`, ["grp/proj"])).toBeUndefined();
     expect(asked).toEqual(["grp/proj"]);
+    asked.length = 0; // a predicate decides too, and again before any lookup
+    expect((await p.resolveChangeRequestUrl(`${base}/grp/proj/-/merge_requests/3`, (path) => path.startsWith("grp/")))?.number).toBe(3);
+    expect(await p.resolveChangeRequestUrl(`${base}/other/private/-/merge_requests/3`, (path) => path.startsWith("grp/"))).toBeUndefined();
+    expect(asked).toEqual(["grp/proj"]);
     const sub = new GitLabProvider(new Http({ baseUrl: `${base}/gitlab`, getToken: async () => "t" }), `${base}/gitlab`); // an instance under a sub-path
     asked.length = 0; (sub as any).findRepo = async (path: string) => { asked.push(path); return { host: "h", path }; };
     expect((await sub.resolveChangeRequestUrl(`${base}/gitlab/grp/proj/-/merge_requests/4`, ALL))?.number).toBe(4);

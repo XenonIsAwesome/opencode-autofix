@@ -7,13 +7,22 @@ export interface HostSettings { baseUrl?: string; sshAliases?: string[]; auth?: 
 export interface Config {
   hosts: Record<string, HostSettings>;
   polling: { fastSeconds: number; idleSeconds: number; maxBackoffSeconds: number };
-  autofix: { maxAttempts: number; logTailLines: number };
+  autofix: { maxAttempts: number; logTailLines: number; /** autofix starts on for a branch the user has not chosen for yet */ defaultEnabled: boolean };
+  /** Projects the agent may add merge requests from besides the session's own: exact paths, or `group/*` for a group and its subgroups. */
+  watch: { allowedProjects: string[] };
 }
 export const DEFAULT_CONFIG: Config = {
   hosts: {},
   polling: { fastSeconds: 10, idleSeconds: 60, maxBackoffSeconds: 300 },
-  autofix: { maxAttempts: 3, logTailLines: 200 },
+  autofix: { maxAttempts: 3, logTailLines: 200, defaultEnabled: false },
+  watch: { allowedProjects: [] },
 };
+
+/** Does `path` match one of the allowed project patterns (exact path, or `group/*`)? Case-insensitive. */
+export function projectAllowed(patterns: readonly string[], path: string): boolean {
+  const p = path.toLowerCase();
+  return patterns.some((raw) => { const a = raw.trim().toLowerCase().replace(/^\/+|\/+$/g, ""); return a.endsWith("/*") ? p.startsWith(a.slice(0, -1)) : a === p; });
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -47,7 +56,12 @@ export function validateConfig(raw: unknown, errors: string[] = []): Config {
   if (isObj(raw.autofix)) {
     num("autofix.maxAttempts", raw.autofix.maxAttempts, 1, (n) => (out.autofix.maxAttempts = Math.floor(n)));
     num("autofix.logTailLines", raw.autofix.logTailLines, 1, (n) => (out.autofix.logTailLines = Math.floor(n)));
+    if (typeof raw.autofix.defaultEnabled === "boolean") out.autofix.defaultEnabled = raw.autofix.defaultEnabled; else if (raw.autofix.defaultEnabled !== undefined) errors.push("autofix.defaultEnabled must be true or false");
   } else if (raw.autofix !== undefined) errors.push("autofix must be an object");
+  if (isObj(raw.watch)) {
+    const a = raw.watch.allowedProjects;
+    if (Array.isArray(a) && a.every((x) => typeof x === "string" && x.trim())) out.watch.allowedProjects = a.map((x: string) => x.trim()); else if (a !== undefined) errors.push("watch.allowedProjects must be an array of project paths (or group/*)");
+  } else if (raw.watch !== undefined) errors.push("watch must be an object");
   return out;
 }
 
