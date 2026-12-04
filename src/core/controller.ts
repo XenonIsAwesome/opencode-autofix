@@ -7,6 +7,7 @@ import { EventQueue, type AutofixEvent } from "./events";
 import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
 import { renderBatch } from "./templates";
+import { validProjectPath } from "../config";
 import { ciDetail, deriveCi, mrPipeline, type CiDetail, type CiState, type MrEntry, type Summary } from "./view";
 
 export type Status =
@@ -27,20 +28,28 @@ export interface PersistedMr {
   /** last seen head commit, MR state, and the threads seen resolved */
   headSha?: string; mrState?: string; resolvedThreads?: string[];
 }
+/** An added merge request as saved: project path and number, and who added it (an entry without `by`, from an older version, counts as the user's). */
+export interface SavedMr { path: string; number: number; by?: "user" | "agent" }
 export interface Deps {
   host: Host;
   resolve(dir: string): Promise<Resolved>;
   persist: {
     getToggle(sessionId: string, branchKey: string): boolean;
+    /** Has the user ever chosen on or off for this branch? Without it, an off toggle and no choice look alike (the default for new branches then never applies). */
+    hasToggle?(sessionId: string, branchKey: string): boolean;
     setToggle(sessionId: string, branchKey: string, on: boolean): void;
     getMr(key: string): PersistedMr;
     setMr(key: string, v: PersistedMr): void;
     /** Merge requests the agent added to a session (besides the branch's own), as project path and number. Optional: without it they last until a restart. */
-    getExtras?(sessionId: string): { path: string; number: number }[];
-    setExtras?(sessionId: string, extras: { path: string; number: number }[]): void;
+    getExtras?(sessionId: string): SavedMr[];
+    setExtras?(sessionId: string, extras: SavedMr[]): void;
   };
   lock?: { acquire(key: string): boolean; release(key: string): void };
   poll?: PollConfig; maxAttempts?: number; logTailLines?: number;
+  /** Autofix starts on by itself for a branch the user has not chosen for yet (read at the time it matters, so a settings change applies without a restart). */
+  defaultEnabled?: () => boolean;
+  /** Projects, besides the session's own (and a fork's upstream), whose merge requests the AGENT may add. The user's own `/autofix add` is not limited by it. */
+  allowProject?: (path: string) => boolean;
   now?: () => number; autoStart?: boolean;
   /** Called (debounced by value) when what the sidebar shows for a session changed. */
   onChange?: (sessionId: string, summary: Summary) => void;
@@ -54,7 +63,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: { path: string; number: number }[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<number, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<number>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef;
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: SavedMr[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef; /** who added this merge request (only on an added one): the agent may not remove what the user added */ addedBy?: "user" | "agent";
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -63,6 +72,10 @@ interface Sess {
 class EndedError extends Error { constructor() { super("merge request ended"); } }
 /** A refusal that retrying cannot change: the MR or project is gone, it is in another project, or the number is already taken. A saved entry that hits it is dropped. */
 class PermanentError extends Error {}
+/** Identity of a merge request in a session: iids repeat across projects, so the project is part of it. */
+const mk = (path: string, n: number) => `${path.toLowerCase()}!${n}`;
+/** Project paths are compared without regard to case everywhere (a typed or saved path may differ from the forge's spelling). */
+const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** Failed attempts after which a saved MR that still cannot be restored is given up on. */
 const RESTORE_MAX_TRIES = 10;
 
@@ -85,7 +98,13 @@ export class Controller {
     await this.restoreExtras(s);
     if (s.enabled) return;
     const res = await this.d.resolve(s.dir);
-    if (res.ok && this.d.persist.getToggle(id, res.branchKey)) await this.enable(id);
+    if (res.ok && this.wants(id, res.branchKey)) await this.enable(id);
+  }
+  /** Should autofix be on for this session and branch: the user's remembered choice, else the default for branches they have not chosen for. */
+  private wants(id: string, branchKey: string): boolean {
+    const { persist } = this.d;
+    const chosen = persist.hasToggle ? persist.hasToggle(id, branchKey) : persist.getToggle(id, branchKey);
+    return chosen ? persist.getToggle(id, branchKey) : !!this.d.defaultEnabled?.();
   }
   /** Once per session (a second call must not re-add what is there). A saved MR that has ended meanwhile is not brought back and is dropped from the saved list. */
   private async restoreExtras(s: Sess) {
@@ -111,26 +130,29 @@ export class Controller {
     try {
       const res = known ?? await this.d.resolve(s.dir);
       if (!res.ok) return;
-      const done = new Set<number>(); const failed: string[] = []; const dropped: string[] = []; let changed = false;
-      if (!s.restoreTries) s.restoreTries = new Map<number, number>();
+      const done = new Set<string>(); const failed: string[] = []; const dropped: string[] = []; let changed = false;
+      if (!s.restoreTries) s.restoreTries = new Map<string, number>();
       const tries = s.restoreTries;
       // Only a reachable forge that keeps refusing (401, 403, 410, 422; not 404, and not the transient 408 or 429) counts toward giving up; a network error, a 5xx or an outage is retried for as long as it lasts.
       const refused = (e: unknown) => { const c = (e as any)?.cause ?? e; return c instanceof HttpError && [401, 403, 410, 422].includes(c.status); };
       for (const x of [...s.unrestored]) {
         try {
-          const repo = x.path === res.repo.path ? res.repo : await res.provider.findRepo(x.path);
+          // A hand-edited or corrupted saved entry must not reach the forge, whatever the provider does with the path.
+          if (!validProjectPath(x.path)) throw new PermanentError(`not a valid project path: ${String(x.path).slice(0, 80)}`);
+          const repo = samePath(x.path, res.repo.path) ? res.repo : await res.provider.findRepo(x.path);
           if (!repo) throw new PermanentError(`project ${x.path} not found`);
-          await this.addUnit(s, res, repo, x.number, true); done.add(x.number);
+          await this.addUnit(s, res, repo, x.number, true, x.by ?? "user"); done.add(mk(x.path, x.number));
         } catch (e) {
-          if (e instanceof EndedError) { done.add(x.number); changed = true; }
-          else if (e instanceof PermanentError || (refused(e) && tries.set(x.number, (tries.get(x.number) ?? 0) + 1).get(x.number)! >= RESTORE_MAX_TRIES)) {
+          const id = mk(x.path, x.number); const label = samePath(x.path, res.repo.path) ? `!${x.number}` : `${x.path}!${x.number}`;
+          if (e instanceof EndedError) { done.add(id); changed = true; }
+          else if (e instanceof PermanentError || (refused(e) && tries.set(id, (tries.get(id) ?? 0) + 1).get(id)! >= RESTORE_MAX_TRIES)) {
             // gone, refused, already watched, or out of tries: stop retrying and forget it; say so unless the number is watched anyway
-            done.add(x.number); changed = true; this.d.host.log("warn", `giving up restoring MR !${x.number}: ${e}`);
-            if (!s.extras.some((u) => u.pinned === x.number)) dropped.push(`!${x.number}`);
-          } else { failed.push(`!${x.number}`); this.d.host.log("warn", `restoring MR !${x.number} failed: ${e}`); }
+            done.add(id); changed = true; this.d.host.log("warn", `giving up restoring MR ${label}: ${e}`);
+            if (!s.extras.some((u) => this.is(u, x.path, x.number))) dropped.push(label);
+          } else { failed.push(label); this.d.host.log("warn", `restoring MR ${label} failed: ${e}`); }
         }
       }
-      s.unrestored = s.unrestored.filter((x) => !done.has(x.number));
+      s.unrestored = s.unrestored.filter((x) => !done.has(mk(x.path, x.number)));
       if (changed) this.saveExtras(s);
       if (done.size) this.emit(s);
       if (dropped.length) this.d.host.notify(s.id, "warning", `Dropped the saved merge request${dropped.length > 1 ? "s" : ""} ${dropped.join(", ")}: not found any more, not in this project, or refused by the forge ${RESTORE_MAX_TRIES} times in a row.`);
@@ -139,8 +161,8 @@ export class Controller {
   }
   /** The live added MRs, plus the saved ones that could not be restored just now (so a failed restore never silently drops them). */
   private saveExtras(root: Sess) {
-    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned! }));
-    this.d.persist.setExtras?.(root.id, [...live, ...(root.unrestored ?? []).filter((u) => !live.some((l) => l.number === u.number))]);
+    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned!, by: x.addedBy ?? "user" }));
+    this.d.persist.setExtras?.(root.id, [...live, ...(root.unrestored ?? []).filter((u) => !live.some((l) => mk(l.path, l.number) === mk(u.path, u.number)))]);
   }
   dirOf(id: string): string { return this.sess(id).dir; }
   private newSess(id: string, dir: string): Sess {
@@ -207,35 +229,92 @@ export class Controller {
   }
 
   // ---------- merge requests added by the agent ----------
-  /** Start watching another merge request in this session (by number in this repository, or by address). Returns it for the tool's reply. */
-  async track(id: string, ref: string | number): Promise<{ number: number; title: string; url: string; state: string }> {
+  /** Is this unit the merge request `number` of project `path`? */
+  private is(u: Sess, path: string, number: number): boolean {
+    const own = u.cr ? { path: u.cr.repo.path, n: u.cr.number } : u.pinned ? { path: (u.pinnedRepo ?? u.res?.repo)?.path ?? "", n: u.pinned } : undefined;
+    return !!own && own.n === number && own.path.toLowerCase() === path.toLowerCase();
+  }
+  /** The projects whose merge requests need no qualifier: the session's own, and a fork's upstream. */
+  private local(root: Sess, path: string): boolean {
+    return [root.res?.repo.path, root.cr?.repo.path].some((p) => p !== undefined && p.toLowerCase() === path.toLowerCase());
+  }
+  /**
+   * Does a bare number name this unit? Only the branch's own merge request and merge requests of the session's own project do. A fork's upstream is
+   * allowed for the agent but is another project: its numbers may repeat the session's, so they are always qualified. When the branch's own MR lives
+   * upstream and an added MR of the session's project has the same number, the added one is qualified too.
+   */
+  private bare(root: Sess, u: Sess): boolean {
+    if (!u.cr) return false;
+    if (u === root) return true;
+    return root.res?.repo.path.toLowerCase() === u.cr.repo.path.toLowerCase() && root.cr?.number !== u.cr.number;
+  }
+  /** How tools, commands and the UI name a unit: its number in the session's own project, `group/project!number` in another. */
+  refOf(root: Sess, u: Sess): string | undefined {
+    const cr = u.cr; if (!cr) return undefined;
+    return this.bare(root, u) ? String(cr.number) : `${cr.repo.path}!${cr.number}`;
+  }
+  /** The watched unit a ref names: a bare number or `!number` means this project's (or the upstream's), `group/project!number` any project. */
+  private find(root: Sess, ref: number | string): Sess | undefined {
+    const text = String(ref).trim();
+    const q = /^(.+)!(\d+)$/.exec(text);
+    const units = this.units(root);
+    if (q) return units.find((u) => this.is(u, q[1]!, Number(q[2])));
+    const n = Number(text.replace("!", ""));
+    return Number.isInteger(n) ? units.find((u) => u.cr?.number === n && this.bare(root, u)) : undefined;
+  }
+  /**
+   * Start watching another merge request in this session: by number in this project, `group/project!number`, or by address.
+   * `by` says who asks. The agent is limited to this project, a fork's upstream and the projects the config allows (its tools run with the
+   * user's token, and a prompt-injected comment must not reach an unrelated project); the user may add any project of the same forge host.
+   */
+  async track(id: string, ref: string | number, by: "user" | "agent" = "agent"): Promise<{ number: number; ref: string; project: string; title: string; url: string; state: string }> {
     const root = this.sess(id);
     const res = await this.d.resolve(root.dir);
     if (!res.ok) throw new Error(`cannot reach the forge for this directory: ${res.detail}`);
-    let repo: RepoRef = res.repo; let number: number;
+    if (!root.cr) await this.detect(root);
+    // Only a well-formed project path is ever compared or looked up (no "..", empty or odd segments), so the check never depends on how the provider encodes it.
+    const allow = (path: string) => validProjectPath(path) && (by === "user" || this.local(root, path) || !!this.d.allowProject?.(path));
+    let repo: RepoRef; let number: number;
     const text = String(ref).trim();
-    if (/^!?\d+$/.test(text)) number = Number(text.replace("!", ""));
-    else {
-      // Only this project (or the fork's upstream) may be looked up at all: the provider checks the path before it asks the forge anything.
-      if (!root.cr) await this.detect(root);
-      const found = await res.provider.resolveChangeRequestUrl?.(text, [res.repo.path, ...(root.cr ? [root.cr.repo.path] : [])]);
-      if (!found) throw new Error(`not a merge request number or an address of a merge request in this project: ${text.slice(0, 120)}`);
+    const q = /^([^\s/][^\s!]*)!(\d+)$/.exec(text);
+    if (/^!?\d+$/.test(text)) { repo = res.repo; number = Number(text.replace("!", "")); }
+    else if (q) {
+      // The path is checked before the forge is asked anything about it.
+      if (!validProjectPath(q[1]!)) throw new PermanentError(`not a valid project path: ${q[1]!.slice(0, 80)}`);
+      if (!allow(q[1]!)) throw new PermanentError(this.refusal(root, res, q[1]!));
+      const found = await res.provider.findRepo(q[1]!);
+      if (!found) throw new Error(`project ${q[1]} not found (or no access)`);
+      repo = found; number = Number(q[2]);
+    } else {
+      const found = await res.provider.resolveChangeRequestUrl?.(text, allow);
+      if (!found) throw new Error(`not a merge request number, group/project!number or an address of a merge request ${by === "user" ? "on this GitLab host" : "in a project autofix may watch"}: ${text.slice(0, 120)}`);
       repo = found.repo; number = found.number;
     }
-    const unit = await this.addUnit(root, res, repo, number);
+    const unit = await this.addUnit(root, res, repo, number, false, by);
     this.saveExtras(root);
     this.emit(root);
-    return { number, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
+    return { number, ref: this.refOf(root, unit)!, project: repo.path, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
+  }
+  /** `!7` for a merge request of the session's project, `group/project!7` for another one, as in messages to the user. */
+  private label(root: Sess, path: string, number: number): string { return root.res && root.res.repo.path.toLowerCase() === path.toLowerCase() ? `!${number}` : `${path}!${number}`; }
+  private refusal(root: Sess, res: Extract<Resolved, { ok: true }>, path: string): string {
+    return `only merge requests of this project (${res.repo.path})${this.d.allowProject ? " or an allowed project (config: watch.allowedProjects)" : ""} can be added by the agent, not ${path}. The user can add any project with /autofix add.`;
   }
   /** Stop watching a merge request that was added with track. The branch's own merge request cannot be removed. */
-  untrack(id: string, number: number) {
+  untrack(id: string, ref: number | string, by: "user" | "agent" = "user") {
     const root = this.sess(id);
-    const i = root.extras.findIndex((x) => x.pinned === number);
+    const found = this.find(root, ref);
+    const u = found === root ? undefined : found; // the branch's own merge request is not an added one: it falls through to "not one of the merge requests added"
+    // What the user added is theirs to remove: a prompt-injected agent must not be able to stop watches the user set up.
+    if (u && by === "agent" && (u.addedBy ?? "user") === "user") throw new Error(`MR ${String(ref).trim()} was added by the user, so only the user can remove it (/autofix remove).`);
+    const i = u ? root.extras.indexOf(u) : -1;
     if (i < 0) {
       // A saved MR that is not restored yet can be removed too: drop it from the retry list and from what is saved.
-      const k = root.unrestored?.findIndex((x) => x.number === number) ?? -1;
-      if (k < 0) throw new Error(`MR !${number} is not one of the merge requests added to this session`);
-      root.unrestored!.splice(k, 1); root.restoreTries?.delete(number);
+      const text = String(ref).trim(); const q = /^(.+)!(\d+)$/.exec(text);
+      const k = root.unrestored?.findIndex((x) => q ? mk(x.path, x.number) === mk(q[1]!, Number(q[2])) : x.number === Number(text.replace("!", "")) && !!root.res && mk(root.res.repo.path, x.number) === mk(x.path, x.number)) ?? -1;
+      if (k < 0) throw new Error(`MR ${text} is not one of the merge requests added to this session`);
+      if (by === "agent" && (root.unrestored![k]!.by ?? "user") === "user") throw new Error(`MR ${text} was added by the user, so only the user can remove it (/autofix remove).`);
+      const [gone] = root.unrestored!.splice(k, 1); root.restoreTries?.delete(mk(gone!.path, gone!.number));
       this.saveExtras(root); this.emit(root);
       return;
     }
@@ -244,31 +323,31 @@ export class Controller {
     this.emit(root);
   }
   /**
-   * Only merge requests of this session's own project (or the upstream project of a fork) can be added: the agent's tools act with the user's
-   * token, and a prompt-injected comment or log must not be able to point them at an unrelated project. A number identifies a merge request
-   * in the session, so a number that is already taken is refused (tools and /autofix remove take only the number).
+   * Who may add what is decided in `track` (the agent: this project, a fork's upstream, allowed projects; the user: any project of the host).
+   * A merge request is identified by project and number (iids repeat across projects), so a number that is taken in the same project is refused.
+   * A saved entry that is restored was allowed when it was added.
    */
-  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false): Promise<Sess> {
+  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false, by: "user" | "agent" = "agent"): Promise<Sess> {
     // The branch's own MR must be known before the duplicate check: otherwise its number passes and both units would watch it.
     if (!root.cr && !restoring) await this.detect(root);
-    if (repo.path !== res.repo.path && repo.path !== root.cr?.repo.path) throw new PermanentError(`only merge requests of this project (${res.repo.path}) can be added, not ${repo.path}`);
-    // Reserve the number before the first await: the agent may issue several add calls at once, and each must see the others.
-    if (!root.adding) root.adding = new Set<number>();
-    const adding = root.adding;
-    if (adding.has(number)) throw new PermanentError(`MR !${number} is already being added to this session`);
-    adding.add(number);
-    try { return await this.addUnitReserved(root, res, repo, number, restoring); } finally { adding.delete(number); }
+    if (!restoring && by === "agent" && !this.local(root, repo.path) && !this.d.allowProject?.(repo.path)) throw new PermanentError(this.refusal(root, res, repo.path));
+    // Reserve the merge request before the first await: the agent may issue several add calls at once, and each must see the others.
+    if (!root.adding) root.adding = new Set<string>();
+    const adding = root.adding; const id = mk(repo.path, number);
+    if (adding.has(id)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already being added to this session`);
+    adding.add(id);
+    try { return await this.addUnitReserved(root, res, repo, number, restoring, by); } finally { adding.delete(id); }
   }
-  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean): Promise<Sess> {
-    const key = repo.path === res.repo.path ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key || u.pinned === number || u.cr?.number === number)) throw new PermanentError(`MR !${number} is already watched in this session (or another watched merge request has that number)`);
-    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR !${number} is watched by another session`);
+  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent"): Promise<Sess> {
+    const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
+    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
+    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
     catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
     if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
-    u.owner = root; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
+    u.owner = root; u.addedBy = by; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
     await this.detect(u);
     if (!u.cr) throw new Error(`merge request !${cr.number} could not be watched (${u.detail ?? u.status})`);
     root.extras.push(u);
@@ -289,7 +368,7 @@ export class Controller {
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
-      const key = s.pinnedRepo && s.pinnedRepo.path !== res.repo.path ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
+      const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
@@ -356,7 +435,7 @@ export class Controller {
     this.d.host.log("info", `branch changed: ${s.branchKey} -> ${res.branchKey}`);
     if (s.mrKey) this.d.lock?.release(s.mrKey);
     s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined; s.jobs = undefined; s.jobsKey = undefined; s.cid = undefined;
-    const want = this.d.persist.getToggle(s.id, res.branchKey);
+    const want = this.wants(s.id, res.branchKey);
     if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
     for (const x of s.extras) { x.enabled = s.enabled; x.status = s.enabled ? "watching" : "off"; }
@@ -364,7 +443,7 @@ export class Controller {
     // The new branch's own MR may be one that is already added: keep the added one out, or both units would watch it.
     const own = (s as Sess).cr; // detect() set it; the assignments above narrowed it to undefined
     if (own) {
-      const clash = s.extras.filter((x) => x.pinned === own.number || (x.mrKey !== undefined && x.mrKey === s.mrKey));
+      const clash = s.extras.filter((x) => this.is(x, own.repo.path, own.number) || (x.mrKey !== undefined && x.mrKey === s.mrKey));
       for (const x of clash) { this.stop(x); x.enabled = false; s.extras.splice(s.extras.indexOf(x), 1); }
       if (clash.length) { this.saveExtras(s); this.d.host.notify(s.id, "info", `MR !${own.number} is this branch's own merge request now, so it is no longer listed as an added one.`); }
     }
@@ -471,7 +550,7 @@ export class Controller {
     if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
     if (!toSend.length || this.gone(s)) { s.working = false; return; } // nothing to send, or removed while the needs-you comment was in flight
-    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: s.cr.number } : undefined });
+    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: this.refOf(s.owner, s)! } : undefined, project: s.owner && !this.bare(s.owner, s) ? s.cr.repo.path : undefined });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }
     catch (e) {
@@ -490,11 +569,12 @@ export class Controller {
   // ---------- status and tools ----------
   report(id: string) {
     const s = this.sess(id);
-    return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, added: s.extras.filter((x) => x.cr).map((x) => ({ number: x.cr!.number, title: x.cr!.title, url: x.cr!.url })), pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
+    return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, added: s.extras.filter((x) => x.cr).map((x) => ({ number: x.cr!.number, ref: this.refOf(s, x)!, title: x.cr!.title, url: x.cr!.url })), pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
   }
   private entry(u: Sess): MrEntry | undefined {
     const cr = u.cr; if (!cr) return undefined;
-    return { mr: { number: cr.number, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+    const root = this.root(u);
+    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
   }
   private summarize(s: Sess): Summary {
     const own = this.entry(s);
@@ -517,22 +597,22 @@ export class Controller {
     return this.summarize(root);
   }
   /** `mr` picks one of the merge requests added to the session; without it the branch's own. */
-  private tool(id: string, mr?: number) {
+  private tool(id: string, mr?: number | string) {
     const root = this.sess(id);
     if (!root.enabled) throw new Error("autofix is off for this session. Ask the user to run /autofix on.");
-    const s = mr === undefined || root.cr?.number === mr ? root : root.extras.find((x) => x.cr?.number === mr);
-    if (!s) throw new Error(`MR !${mr} is not watched in this session. Add it with autofix_add_mr first.`);
+    const s = mr === undefined || (typeof mr === "number" && root.cr?.number === mr) ? root : this.find(root, mr);
+    if (!s) throw new Error(`MR ${mr} is not watched in this session. Add it with autofix_add_mr first (use group/project!number for another project).`);
     if (!s.cr || !s.res) throw new Error("no merge request is being watched for this branch.");
     return { s, p: s.res.provider, cr: s.cr, root };
   }
-  async mrStatus(id: string, mr?: number) {
-    const { p, cr, root } = this.tool(id, mr);
+  async mrStatus(id: string, mr?: number | string) {
+    const { s, p, cr, root } = this.tool(id, mr);
     const [pipes, threads] = await Promise.all([p.listPipelines(cr.repo, cr.number), p.listThreads(cr.repo, cr.number)]);
-    const others = root.extras.filter((x) => x.cr && x.cr.number !== cr.number).map((x) => ({ number: x.cr!.number, title: x.cr!.title, url: x.cr!.url, state: x.cr!.state }));
-    return { mr: { number: cr.number, title: cr.title, url: cr.url, state: cr.state, head: cr.headSha, conflicts: cr.hasConflicts }, pipelines: pipes.slice(0, 5), unresolvedThreads: threads.filter((t) => t.resolvable && !t.resolved).map((t) => ({ id: t.id, file: t.file, line: t.line, last: t.notes[t.notes.length - 1]?.body.slice(0, 300) })), ...(others.length ? { otherMergeRequests: others } : {}) };
+    const others = this.units(root).filter((x) => x.cr && x !== s).map((x) => ({ mr: this.refOf(root, x), title: x.cr!.title, url: x.cr!.url, state: x.cr!.state }));
+    return { mr: { number: cr.number, project: cr.repo.path, title: cr.title, url: cr.url, state: cr.state, head: cr.headSha, conflicts: cr.hasConflicts }, pipelines: pipes.slice(0, 5), unresolvedThreads: threads.filter((t) => t.resolvable && !t.resolved).map((t) => ({ id: t.id, file: t.file, line: t.line, last: t.notes[t.notes.length - 1]?.body.slice(0, 300) })), ...(others.length ? { otherMergeRequests: others } : {}) };
   }
-  async jobLog(id: string, jobId: number, lines: number, mr?: number) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
-  async reply(id: string, threadId: string, body: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }
-  async resolveThread(id: string, threadId: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.resolveThread(cr.repo, cr.number, threadId); }
-  async comment(id: string, body: string, mr?: number) { const { p, cr } = this.tool(id, mr); await p.postComment(cr.repo, cr.number, withMarker(body)); }
+  async jobLog(id: string, jobId: number, lines: number, mr?: number | string) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
+  async reply(id: string, threadId: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }
+  async resolveThread(id: string, threadId: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.resolveThread(cr.repo, cr.number, threadId); }
+  async comment(id: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.postComment(cr.repo, cr.number, withMarker(body)); }
 }

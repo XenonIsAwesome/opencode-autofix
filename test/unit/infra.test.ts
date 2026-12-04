@@ -3,7 +3,7 @@ import { mkdtempSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitContext, defaultExec } from "../../src/git";
-import { loadConfig, validateConfig } from "../../src/config";
+import { loadConfig, projectAllowed, validProjectPath, validateConfig } from "../../src/config";
 import { JsonStore, Lock, RotatingLog } from "../../src/state";
 import { resolveCredential, TokenStore } from "../../src/auth/credentials";
 
@@ -44,8 +44,28 @@ describe("config (spec 10)", () => {
     writeFileSync(join(g, "opencode-autofix.json"), JSON.stringify({ autofix: { maxAttempts: 5, logTailLines: 50 } }));
     mkdirSync(join(r, ".opencode")); writeFileSync(join(r, ".opencode", "opencode-autofix.json"), JSON.stringify({ autofix: { maxAttempts: 4 } }));
     const { config } = loadConfig(g, r, { autofix: { logTailLines: 7 } });
-    expect(config.autofix).toEqual({ maxAttempts: 4, logTailLines: 7 });
+    expect(config.autofix).toEqual({ maxAttempts: 4, logTailLines: 7, defaultEnabled: false });
     expect(loadConfig(g, undefined).errors).toEqual([]);
+  });
+  test("autofix.defaultEnabled and watch.allowedProjects: defaults, values, and bad values reported", () => {
+    const d = validateConfig(undefined);
+    expect(d.autofix.defaultEnabled).toBe(false); expect(d.watch.allowedProjects).toEqual([]);
+    const ok = validateConfig({ autofix: { defaultEnabled: true }, watch: { allowedProjects: [" team/api ", "infra/*"] } });
+    expect(ok.autofix.defaultEnabled).toBe(true); expect(ok.watch.allowedProjects).toEqual(["team/api", "infra/*"]);
+    const errors: string[] = [];
+    const bad = validateConfig({ autofix: { defaultEnabled: "yes" }, watch: { allowedProjects: ["a", 3] } }, errors);
+    expect(bad.autofix.defaultEnabled).toBe(false); expect(bad.watch.allowedProjects).toEqual([]); expect(errors).toHaveLength(2);
+    expect(validateConfig({ watch: "x" }, errors).watch.allowedProjects).toEqual([]); expect(errors).toHaveLength(3);
+  });
+  test("projectAllowed: exact paths and group/* patterns, case-insensitive, never a prefix of a name", () => {
+    expect(projectAllowed(["team/api"], "Team/API")).toBe(true);
+    expect(projectAllowed(["team/api"], "team/api2")).toBe(false);
+    expect(projectAllowed(["infra/*"], "infra/ci/runner")).toBe(true);
+    expect(projectAllowed(["infra/*"], "infra")).toBe(false);
+    expect(projectAllowed(["infra/*"], "infrastructure/x")).toBe(false);
+    expect(projectAllowed([], "any/thing")).toBe(false);
+    for (const bad of ["infra/../x", "infra/./x", "infra//x", "infra/x y", "infra/x%2e%2e", "/infra/x", "infra/"]) expect(projectAllowed(["infra/*"], bad)).toBe(false); // never a prefix match on an unnormalized path
+    expect(validProjectPath("g/sub.group/my-proj_1")).toBe(true);
   });
   test("broken JSON is reported", () => {
     const g = tmp(); writeFileSync(join(g, "opencode-autofix.json"), "{oops");

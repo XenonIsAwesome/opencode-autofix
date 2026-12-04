@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { HttpError } from "../../src/http";
 import { Controller, type Deps, type Resolved } from "../../src/core/controller";
 import { MARKER } from "../../src/core/detect";
+import { projectAllowed } from "../../src/config";
 import type { ForgeProvider } from "../../src/core/provider";
 
 const repo = { host: "h", path: "g/p" };
@@ -29,7 +30,7 @@ function make(w: any, over: Partial<Deps> = {}) {
     host: { deliver: async (id, _m, text) => { delivered.push({ id, text }); }, notify: (_i, l, m) => { notes.push(`${l}:${m}`); }, log() {} },
     resolve: async (): Promise<Resolved> => ({ ok: true, provider: w.provider, repo, branch: "fix", branchKey: "fix", mrKey: (n) => `h/g/p!${n}` }),
     persist: {
-      getToggle: (s, b) => !!store.toggles[`${s}|${b}`], setToggle: (s, b, on) => { store.toggles[`${s}|${b}`] = on; },
+      getToggle: (s, b) => !!store.toggles[`${s}|${b}`], hasToggle: (s, b) => `${s}|${b}` in store.toggles, setToggle: (s, b, on) => { store.toggles[`${s}|${b}`] = on; },
       getMr: (k) => store.mr[k] ?? { handled: [], failures: { count: 0 }, hadFailure: false }, setMr: (k, v) => { store.mr[k] = v; },
     },
     autoStart: false, ...over,
@@ -336,7 +337,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
     test("report lists the added MRs (shown by /autofix status)", async () => {
       const { c } = two();
       c.attach("s1", "/x"); await c.track("s1", 99);
-      expect(c.report("s1").added).toEqual([{ number: 99, title: "other", url: "http://mr/99" }]);
+      expect(c.report("s1").added).toEqual([{ number: 99, ref: "99", title: "other", url: "http://mr/99" }]);
     });
     test("only the session's own project can be added, and a number only once", async () => {
       const { w, c } = two();
@@ -393,7 +394,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       (w.provider as any).findRepo = async (p: string) => { if (p === "gone/proj") throw new Error("503 service unavailable"); return { host: "h", path: p }; }; // a transient failure
       c.attach("s1", "/x"); await c.restore("s1");
       expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]); // restored although the root MR was not detected before
-      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
+      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", "up/p!99"); // an upstream MR is another project, so it is named with it; any later save rewrites the list ...
       expect(saved.s1).toEqual([{ path: "gone/proj", number: 7 }]); // ... and keeps the one that could not be restored
     });
     test("a saved MR that fails to restore for a transient reason is retried, and the user is told once", async () => {
@@ -431,7 +432,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         c.attach("s1", "/x"); await c.restore("s1"); expect((c as any).s.get("s1").unrestored).toHaveLength(1);
         w.down = false; await c.track("s1", 99); // added by hand
         await c.restore("s1");
-        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
       });
       test("a saved MR that is not restored yet can be removed", async () => {
         const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }, { path: "g/p", number: 98 }]);
@@ -576,7 +577,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } };
       const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
       first.c.attach("s1", "/x"); await first.c.track("s1", 99);
-      expect(saved.s1).toEqual([{ path: "g/p", number: 99 }]);
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
       const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
       second.c.attach("s1", "/x"); await second.c.restore("s1");
       second.c.view("s1"); await (second.c as any).tick((second.c as any).s.get("s1"));
@@ -598,5 +599,165 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
     c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1"));
     const d = c.view("s1").ciDetail!;
     expect(d.failed).toEqual([{ name: "e2e (2.0.0)", url: "http://j/11" }]); expect(d.counts.passed).toBe(1); expect(d.pipelineUrl).toBe("http://p/1");
+  });
+});
+
+describe("merge requests of other projects", () => {
+  const other = { host: "h", path: "x/other" };
+  /** The branch's MR is g/p!56; x/other has its own !56 (iids repeat across projects) and a !7. */
+  function cross(over: Partial<Deps> = {}) {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p1" }];
+    const p = w.provider as any;
+    const mrs: Record<string, any> = { "x/other!56": { ...w.cr, repo: other, number: 56, title: "theirs", url: "http://x/other/56", headSha: "o1", updatedAt: "ou" }, "x/other!7": { ...w.cr, repo: other, number: 7, title: "seven", url: "http://x/other/7", headSha: "o7", updatedAt: "ou" } };
+    w.asked = [] as string[]; // every project the forge was asked about: a refused one must never show up here
+    p.findRepo = async (path: string) => { w.asked.push(path); return path === "x/other" ? other : path === "g/p" ? repo : undefined; };
+    p.getChangeRequest = async (r: any, n: number) => (r.path === "x/other" ? { ...mrs[`x/other!${n}`] } : { ...w.cr });
+    p.listPipelines = async (r: any) => (r.path === "x/other" ? [{ id: 9, sha: "o1", status: "failed", url: "http://p/9" }] : w.pipes);
+    p.listJobs = async (_r: any, id: number) => (id === 9 ? [{ id: 91, name: "build", stage: "build", url: "http://j/91", allowFailure: false, status: "failed" }] : w.jobs);
+    p.resolveChangeRequestUrl = async (u: string, allow: any) => { const m = /\/(x\/other)\/-\/merge_requests\/(\d+)/.exec(u); return m && allow(m[1]) ? { repo: other, number: Number(m[2]) } : undefined; };
+    p.postComment = async (r: any, n: number, b: string) => { w.posted.push(`${r.path}!${n}:${b}`); };
+    return { w, ...make(w, over) };
+  }
+  test("the agent cannot add another project unless the config allows it; the user can", async () => {
+    const { w, c } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    await expect(c.track("s1", "x/other!7")).rejects.toThrow("only merge requests of this project");
+    await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("not a merge request");
+    expect(w.asked).toEqual([]); // neither the reference nor the address caused a lookup of the refused project
+    expect(c.view("s1").mrs).toBeUndefined();
+    const r = await c.track("s1", "x/other!7", "user"); // the same project, by the user
+    expect(w.asked).toEqual(["x/other"]);
+    expect(r).toMatchObject({ number: 7, ref: "x/other!7", project: "x/other" });
+    const v = c.view("s1");
+    expect(v.mrs!.map((e) => [e.mr.ref, e.mr.project, e.mr.added])).toEqual([["56", undefined, false], ["x/other!7", "x/other", true]]);
+  });
+  test("an allowed project can be added by the agent, by reference or by address", async () => {
+    const { c } = cross({ allowProject: (p) => projectAllowed(["x/*"], p) }); // the real `group/*` matcher
+    c.attach("s1", "/x"); await c.enable("s1");
+    expect((await c.track("s1", "x/other!7")).ref).toBe("x/other!7");
+    expect((await c.track("s1", "http://x/x/other/-/merge_requests/56")).ref).toBe("x/other!56");
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7", "x/other!56"]);
+  });
+  test("the same number in two projects is two merge requests, and a bare number means this project's", async () => {
+    const { w, c, delivered } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    await c.track("s1", "x/other!56", "user");
+    await expect(c.track("s1", "x/other!56", "user")).rejects.toThrow("already watched");
+    await expect(c.track("s1", "56", "user")).rejects.toThrow("already watched"); // the branch's own
+    const root = (c as any).s.get("s1");
+    await (c as any).tick(root.extras[0]);
+    expect(delivered[0]!.text).toContain("MR x/other!56"); expect(delivered[0]!.text).toContain('mr: "x/other!56"'); expect(delivered[0]!.text).toContain("project x/other");
+    await c.comment("s1", "hi", "x/other!56"); await c.comment("s1", "mine", 56);
+    expect(w.posted.map((x: string) => x.replace(/\n[\s\S]*/, ""))).toEqual(expect.arrayContaining([expect.stringMatching(/^x\/other!56:hi/), expect.stringMatching(/^g\/p!56:mine/)]));
+    expect((await c.mrStatus("s1", "x/other!56")).mr.project).toBe("x/other");
+    c.untrack("s1", "x/other!56");
+    expect(c.view("s1").mrs).toBeUndefined();
+    expect(() => c.untrack("s1", "56")).toThrow("not one of");
+  });
+  test("a fork's upstream is another project: its merge requests are named with their project, so a bare number is never ambiguous", async () => {
+    const up = { host: "h", path: "up/stream" };
+    const w = world(); w.cr.repo = up; w.cr.number = 5; // the branch's own MR lives upstream (fork); the fork itself is g/p
+    const p = w.provider as any;
+    p.findRepo = async (path: string) => (path === "up/stream" ? up : path === "g/p" ? repo : undefined);
+    p.getChangeRequest = async (r: any, n: number) => ({ ...w.cr, repo: r, number: n, title: `${r.path}!${n}`, url: `http://x/${r.path}/${n}` });
+    p.listPipelines = async () => w.pipes; p.listJobs = async () => w.jobs;
+    const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    expect((await c.track("s1", "up/stream!7")).ref).toBe("up/stream!7"); // upstream, not the session's own project
+    expect((await c.track("s1", "9")).ref).toBe("9"); // the session's own project keeps the bare number
+    await expect(c.track("s1", "5")).rejects.toThrow("already watched"); // the fork's persisted key does not tell the two projects apart yet, so this one is refused rather than mixed up
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["5", "up/stream!7", "9"]);
+    expect((await c.mrStatus("s1", "5")).mr.project).toBe("up/stream"); // bare 5 is the branch's own
+    expect((await c.mrStatus("s1", "9")).mr.project).toBe("g/p");
+    expect((await c.mrStatus("s1", "up/stream!7")).mr.project).toBe("up/stream");
+    c.untrack("s1", "up/stream!7"); expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["5", "9"]);
+  });
+  test("project paths are validated before any comparison or lookup", async () => {
+    const { w, c } = cross({ allowProject: (path) => projectAllowed(["x/*"], path) });
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (const bad of ["x/../g/p!7", "x//other!7", "x/./other!7", "x/ot her!7", "x/other%2f..!7", "/x/other!7"]) await expect(c.track("s1", bad)).rejects.toThrow(/not a valid project path|not a merge request/);
+    await expect(c.track("s1", "x/../g/p!7", "user")).rejects.toThrow("not a valid project path"); // not even the user's reach
+    await expect(c.track("s1", "y/other!7")).rejects.toThrow("only merge requests of this project"); // outside x/*
+    await expect(c.track("s1", "xx/other!7")).rejects.toThrow("only merge requests of this project"); // a prefix of the name is not a group
+    expect(w.asked).toEqual([]); expect(c.view("s1").mrs).toBeUndefined(); // not one of them reached the forge
+  });
+  test("the agent cannot remove what the user added; each can remove its own; a saved path of other casing is found by a bare number", async () => {
+    const { c } = cross({ allowProject: (p) => projectAllowed(["x/*"], p) });
+    c.attach("s1", "/x"); await c.enable("s1");
+    await c.track("s1", "x/other!7", "user"); await c.track("s1", "x/other!56", "agent");
+    expect(() => c.untrack("s1", "x/other!7", "agent")).toThrow("added by the user");
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7", "x/other!56"]);
+    c.untrack("s1", "x/other!56", "agent"); // its own
+    c.untrack("s1", "x/other!7"); // the user's call (UI, /autofix remove) may remove anything
+    expect(c.view("s1").mrs).toBeUndefined();
+    // a saved entry that is not restored yet: the agent may not remove the user's, and the lookup ignores path casing
+    const sess = (c as any).s.get("s1"); sess.unrestored = [{ path: "G/P", number: 12, by: "user" }, { path: "G/P", number: 13, by: "agent" }];
+    expect(() => c.untrack("s1", "12", "agent")).toThrow("added by the user");
+    c.untrack("s1", "13", "agent"); c.untrack("s1", "12");
+    expect(sess.unrestored).toEqual([]);
+  });
+  test("a project path that differs from the forge's spelling only in case is still the session's own project", async () => {
+    const { w, c } = cross();
+    const p = w.provider as any;
+    p.findRepo = async (path: string) => ({ host: "h", path }); // the forge hands the path back as typed
+    p.getChangeRequest = async (r: any, n: number) => ({ ...w.cr, repo: r, number: n, title: `t${n}`, url: `http://x/${n}` });
+    c.attach("s1", "/x"); await c.enable("s1");
+    const r = await c.track("s1", "G/P!7", "user");
+    expect(r.ref).toBe("7"); // bare: it is the session's own project
+    expect((c as any).s.get("s1").extras[0].mrKey).toBe("h/g/p!7"); // the same key (lock, duplicate check) as typed in lower case
+    await expect(c.track("s1", "g/p!7", "user")).rejects.toThrow("already watched");
+  });
+  test("the branch's own merge request is not an added one, for the agent as for the user", async () => {
+    const { c } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    expect(() => c.untrack("s1", "56", "agent")).toThrow("not one of the merge requests added");
+    expect(() => c.untrack("s1", "56")).toThrow("not one of the merge requests added");
+  });
+  test("a saved entry with a malformed project path is dropped on restore without reaching the forge", async () => {
+    const saved: Record<string, any[]> = { s1: [{ path: "x/../g/p", number: 7, by: "user" }, { path: "x//other", number: 8 }, { path: "x/other", number: 7, by: "user" }] };
+    const { w, c, notes } = cross();
+    (c as any).d.persist = { ...(c as any).d.persist, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any[]) => { saved[s] = e; } };
+    c.attach("s1", "/x"); await c.restore("s1");
+    expect(w.asked).toEqual(["x/other"]); // only the well-formed entry was looked up
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
+    expect(notes.some((n) => n.startsWith("warning:Dropped the saved merge request"))).toBe(true);
+  });
+  test("messages name the project of a merge request that is being added twice", async () => {
+    const { c } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    const r = await Promise.allSettled([c.track("s1", "x/other!7", "user"), c.track("s1", "x/other!7", "user")]);
+    expect(r.filter((x) => x.status === "rejected").map((x: any) => x.reason.message).join()).toMatch(/MR x\/other!7 is already (being added|watched)/);
+  });
+  test("a cross-project MR is saved with its project and comes back after a restart without the agent's limits", async () => {
+    const saved: Record<string, any[]> = {};
+    const persist = (store: any) => ({ getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any[]) => { saved[s] = e; } });
+    const a = cross(); (a.c as any).d.persist = { ...(a.c as any).d.persist, ...persist(a.store) };
+    a.c.attach("s1", "/x"); await a.c.track("s1", "x/other!7", "user");
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
+    const b = cross(); (b.c as any).d.persist = { ...(b.c as any).d.persist, ...persist(b.store) };
+    b.c.attach("s1", "/x"); await b.c.restore("s1");
+    expect(b.c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);
+    b.c.untrack("s1", "x/other!7"); expect(saved.s1).toEqual([]);
+  });
+});
+
+describe("autofix on by default", () => {
+  test("a branch the user has not chosen for starts on; an explicit off stays off", async () => {
+    const w = world(); let on = true;
+    const { c, store } = make(w, { defaultEnabled: () => on });
+    c.attach("s1", "/x"); await c.restore("s1");
+    expect(c.report("s1").enabled).toBe(true);
+    expect(store.toggles["s1|fix"]).toBe(true); // remembered like a choice
+    c.disable("s1"); c.detach("s1"); c.attach("s1", "/x"); await c.restore("s1");
+    expect(c.report("s1").enabled).toBe(false); // the user turned it off: the default does not override that
+    c.attach("s2", "/x"); on = false; await c.restore("s2");
+    expect(c.report("s2").enabled).toBe(false); // default off: nothing starts by itself
+  });
+  test("without a default nothing changes, and a non-git directory is not enabled", async () => {
+    const w = world(); const a = make(w);
+    a.c.attach("s1", "/x"); await a.c.restore("s1"); expect(a.c.report("s1").enabled).toBe(false);
+    const b = make(w, { defaultEnabled: () => true, resolve: async () => ({ ok: false, status: "no-git", detail: "x" }) });
+    b.c.attach("s1", "/x"); await b.c.restore("s1"); expect(b.c.report("s1").enabled).toBe(false);
   });
 });

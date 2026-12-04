@@ -17,6 +17,8 @@ and the default is used; the plugin never crashes on bad config.
 | `polling.maxBackoffSeconds` | 300 | Cap for exponential backoff after errors or 429. |
 | `autofix.maxAttempts` | 3 | Fix rounds for the same failure before the status becomes "needs you". |
 | `autofix.logTailLines` | 200 | Lines of each failed job's log sent to the agent. |
+| `autofix.defaultEnabled` | `false` | Autofix starts on by itself for a branch you have not chosen for yet. A branch where you ran `/autofix off` (or turned it on) keeps that choice. The same switch is in the desktop settings (General, "Auto-Fix"), in the TUI sidebar menu and in `/autofix default on|off`; a value set there is stored in the plugin's state (`settings.json`) and wins over this file. |
+| `watch.allowedProjects` | none | Projects, besides the session's own (and a fork's upstream), whose merge requests the **agent** may add with `autofix_add_mr`: exact paths or `group/*` (the group and its subgroups). It never limits what the user adds with `/autofix add`, which takes any project of the same GitLab host. Merge requests of other projects are named `group/project!12`. |
 
 Environment variables: `OPENCODE_AUTOFIX_GITLAB_TOKEN` then `GITLAB_TOKEN` (token), `OPENCODE_AUTOFIX_DEBUG=1` (debug log, still redacted), `NODE_EXTRA_CA_CERTS`, `HTTPS_PROXY`.
 State lives in `$XDG_STATE_HOME/opencode-autofix/` (per-MR files, lock files, toggles, rotating `autofix.log`) and never contains tokens.

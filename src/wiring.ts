@@ -1,7 +1,7 @@
 // Glue: config + git + credentials + GitLab provider -> the core's Resolver and persistence.
 import { join } from "node:path";
 import { toHostMap, type Config } from "./config";
-import type { Resolved } from "./core/controller";
+import type { Resolved, SavedMr } from "./core/controller";
 import { mapRemote, parseRemote } from "./core/remote";
 import { gitContext, type Exec } from "./git";
 import { resolveCredential, TokenStore } from "./auth/credentials";
@@ -63,12 +63,13 @@ export async function projectPathFor(dir: string, cfg: Config, exec: Exec): Prom
 
 export function makePersist(store: JsonStore) {
   return {
+    hasToggle: (s: string, b: string) => `${s}|${b}` in store.read<Record<string, boolean>>("toggles.json", {}),
     getToggle: (s: string, b: string) => !!store.read<Record<string, boolean>>("toggles.json", {})[`${s}|${b}`],
     setToggle: (s: string, b: string, on: boolean) => { const t = store.read<Record<string, boolean>>("toggles.json", {}); t[`${s}|${b}`] = on; store.write("toggles.json", t); },
     getMr: (k: string) => { const m = store.read<any>(`mr-${safeKey(k)}.json`, null); return m ?? { handled: [], failures: { count: 0 }, hadFailure: false }; },
     setMr: (k: string, v: any) => store.write(`mr-${safeKey(k)}.json`, v),
-    getExtras: (sid: string) => store.read<Record<string, { path: string; number: number }[]>>("extras.json", {})[sid] ?? [],
-    setExtras: (sid: string, extras: { path: string; number: number }[]) => { const all = store.read<Record<string, { path: string; number: number }[]>>("extras.json", {}); if (extras.length) all[sid] = extras; else delete all[sid]; store.write("extras.json", all); },
+    getExtras: (sid: string) => store.read<Record<string, SavedMr[]>>("extras.json", {})[sid] ?? [],
+    setExtras: (sid: string, extras: SavedMr[]) => { const all = store.read<Record<string, SavedMr[]>>("extras.json", {}); if (extras.length) all[sid] = extras; else delete all[sid]; store.write("extras.json", all); },
   };
 }
 export const makeLock = (dir: string) => {

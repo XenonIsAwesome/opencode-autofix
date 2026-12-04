@@ -31,6 +31,15 @@ export const bucketLook = (k: "inProgress" | "passed" | "failed" | "skipped" | "
   allowedToFail: { color: COLORS.yellow, hollow: true, breathing: false, icon: "dot" },
 } satisfies Record<string, Look>)[k];
 
+/** How tools and RPC name a merge request: its `ref`, else the number (an older plugin version sends no ref). */
+export const mrRef = (m: MrView) => m.ref ?? String(m.number);
+/** The project's own name for display: `project` of `group/sub/project` (the full path stays in `ref` and in tooltips). */
+export const projectName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
+/** `!7` in the session's own project, `project!7` in another one (shown with the project's name only). */
+export const mrName = (m: MrView) => (m.project ? `${projectName(m.project)}!${m.number}` : `!${m.number}`);
+/** The id shown under the title: `#7`, or `project #7` for a merge request of another project. */
+export const mrShortId = (m: MrView) => (m.project ? `${projectName(m.project)} #${m.number}` : `#${m.number}`);
+
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);
 
 /** What the section says when there is no merge request to show. */

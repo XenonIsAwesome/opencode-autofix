@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon } from "./ui/model";
+import { ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrName, mrRef, mrShortId } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -48,7 +48,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   const [sum, setSum] = createSignal<Summary | undefined>();
   const [phase, setPhase] = createSignal(false);
   const loc = () => ({ location: ctx.location?.directory ? { directory: ctx.location.directory } : undefined });
-  const rpc = () => { const c = ctx.client.rpc(AutofixRpc); return { summary: (i: any) => c.summary(i, loc()), setEnabled: (i: any) => c.setEnabled(i, loc()) }; };
+  const rpc = () => { const c = ctx.client.rpc(AutofixRpc); return { summary: (i: any) => c.summary(i, loc()), setEnabled: (i: any) => c.setEnabled(i, loc()), settings: () => c.settings({}, loc()), setSettings: (i: any) => c.setSettings(i, loc()), addMr: (i: any) => c.addMr(i, loc()), removeMr: (i: any) => c.removeMr(i, loc()) }; };
   const refresh = () => { void rpc().summary({ sessionID: props.sessionID }).then((r: Summary) => { log("summary ok " + JSON.stringify(r).slice(0, 200)); setSum(r); }).catch((e: unknown) => log("summary failed " + JSON.stringify(e, Object.getOwnPropertyNames(e as object)).slice(0, 400))); };
   refresh();
   const poll = setInterval(refresh, 15_000);
@@ -62,17 +62,35 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   const dim = (c: string) => (c === COLORS.blue ? "#2b5a94" : c === COLORS.red ? "#7a2b29" : c);
   const menu = async (e: MrEntry) => {
     const s = sum(); if (!s) return;
+    // The default is a setting of the plugin, not of this MR: offered here because the TUI has no settings page. An old plugin version has no such call, so the item is left out.
+    let dflt: boolean | undefined;
+    try { dflt = (await rpc().settings())?.defaultEnabled; } catch { /* older plugin: no setting */ }
     const pick = await ctx.ui.dialog.select({
-      title: `MR !${e.mr.number}`,
+      title: `MR ${mrName(e.mr)}`,
       options: [
         { title: "Open on GitLab", value: "open" },
         { title: "Copy Link", value: "copy" },
         { title: `[${s.enabled ? "x" : " "}] Auto-Fix`, description: s.enabled ? "on for this MR" : "off for this MR", value: "toggle" },
+        ...(typeof dflt === "boolean" ? [{ title: `[${dflt ? "x" : " "}] Auto-Fix on by default`, description: "for every branch you have not chosen for yet", value: "default" }] : []),
+        ...(e.mr.added ? [{ title: "Stop watching this MR", description: "remove it from this list", value: "remove" }] : []),
+        { title: "Add a merge request...", description: "from this or another project", value: "add" },
       ],
     });
     if (pick === "open") openUrl(e.mr.url);
     else if (pick === "copy") { const ok = ctx.renderer?.copyToClipboardOSC52?.(e.mr.url); ctx.ui.toast.show({ title: "autofix", message: ok === false ? "Copy not supported by this terminal" : "Link copied", variant: ok === false ? "warning" : "success", duration: 2500 }); }
     else if (pick === "toggle") setSum(await rpc().setEnabled({ sessionID: props.sessionID, enabled: !s.enabled }));
+    else if (pick === "default") { await rpc().setSettings({ defaultEnabled: !dflt }); ctx.ui.toast.show({ title: "autofix", message: !dflt ? "Auto-Fix now starts on by itself for branches you have not chosen for" : "Auto-Fix no longer starts by itself", variant: "info", duration: 4000 }); }
+    else if (pick === "remove") await run(() => rpc().removeMr({ sessionID: props.sessionID, ref: mrRef(e.mr) }));
+    else if (pick === "add") await add();
+  };
+  /** Run a call that may be refused (unknown project, no access, not allowed): show the reason instead of failing silently. */
+  const run = async (f: () => Promise<Summary>) => {
+    try { setSum(await f()); } catch (err: any) { ctx.ui.toast.show({ title: "autofix", message: String(err?.message ?? err).slice(0, 200), variant: "warning", duration: 6000 }); }
+  };
+  /** Ask for a merge request of this project or another one: a number, group/project!number or an address. */
+  const add = async () => {
+    const ref = await ctx.ui.dialog.prompt?.({ title: "Add a merge request", description: "A number, group/project!number or the web address of a merge request", placeholder: "group/project!123" });
+    if (typeof ref === "string" && ref.trim()) await run(() => rpc().addMr({ sessionID: props.sessionID, ref: ref.trim() }));
   };
   /** The checks panel: the failed jobs (pick one to open it), the counts in the title, and a button to the pipeline. */
   const checks = async (e: MrEntry) => {
@@ -98,7 +116,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
           <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" attributes={UNDERLINE} content={e.mr.title} onMouseUp={() => openUrl(e.mr.url)} />
           <box flexDirection="row" gap={1}>
             <Show when={e.mr.additions !== undefined}><text fg={COLORS.green} content={fmtDelta(e.mr.additions, "+")} /><text fg={COLORS.red} content={fmtDelta(e.mr.deletions, "-")} /></Show>
-            <text fg={COLORS.gray} content={`#${e.mr.number}`} />
+            <text fg={COLORS.gray} content={mrShortId(e.mr)} />
             <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
           </box>
         </box>
@@ -112,7 +130,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
 
   return (
     <Show when={entriesOf(sum()).length} fallback={<box flexDirection="row" gap={1}><text fg={COLORS.gray}>⎇</text><text fg={COLORS.gray} content={emptyText(sum())} /></box>}>
-      <box flexDirection="column" gap={1}><For each={entriesOf(sum())}>{(e) => row(e)}</For></box>
+      <box flexDirection="column" gap={1}><For each={entriesOf(sum())}>{(e) => row(e)}</For><text fg={COLORS.gray} onMouseUp={() => void add()}>+ add merge request</text></box>
     </Show>
   );
 }

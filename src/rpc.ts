@@ -8,6 +8,14 @@ export const AutofixRpc = {
     /** Current sidebar summary of a session. Also keeps display-only polling alive while autofix is off. */
     summary: { input: obj({ sessionID: { type: "string" } }, ["sessionID"]), output: obj() },
     /** Turn autofix on or off for the MR of the session's branch. */
+    /** The user's settings (what the settings panel shows): autofix on by default, and the effective value after the config file. */
+    settings: { input: obj(), output: obj() },
+    /** Change a setting. Stored in the plugin's state, so it applies to every project without editing a config file. */
+    setSettings: { input: obj({ defaultEnabled: { type: "boolean" } }), output: obj() },
+    /** Add a merge request to a session's list: number, `group/project!number` or web address. The user may add any project of the host. */
+    addMr: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID", "ref"]), output: obj() },
+    /** Remove a merge request that was added to a session (by its `ref`). */
+    removeMr: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID", "ref"]), output: obj() },
     setEnabled: { input: obj({ sessionID: { type: "string" }, enabled: { type: "boolean" } }, ["sessionID", "enabled"]), output: obj() },
   },
   events: {
