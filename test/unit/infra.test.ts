@@ -3,7 +3,7 @@ import { mkdtempSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitContext, defaultExec } from "../../src/git";
-import { loadConfig, projectAllowed, validateConfig } from "../../src/config";
+import { loadConfig, projectAllowed, validProjectPath, validateConfig } from "../../src/config";
 import { JsonStore, Lock, RotatingLog } from "../../src/state";
 import { resolveCredential, TokenStore } from "../../src/auth/credentials";
 
@@ -64,6 +64,8 @@ describe("config (spec 10)", () => {
     expect(projectAllowed(["infra/*"], "infra")).toBe(false);
     expect(projectAllowed(["infra/*"], "infrastructure/x")).toBe(false);
     expect(projectAllowed([], "any/thing")).toBe(false);
+    for (const bad of ["infra/../x", "infra/./x", "infra//x", "infra/x y", "infra/x%2e%2e", "/infra/x", "infra/"]) expect(projectAllowed(["infra/*"], bad)).toBe(false); // never a prefix match on an unnormalized path
+    expect(validProjectPath("g/sub.group/my-proj_1")).toBe(true);
   });
   test("broken JSON is reported", () => {
     const g = tmp(); writeFileSync(join(g, "opencode-autofix.json"), "{oops");

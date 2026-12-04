@@ -393,7 +393,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       (w.provider as any).findRepo = async (p: string) => { if (p === "gone/proj") throw new Error("503 service unavailable"); return { host: "h", path: p }; }; // a transient failure
       c.attach("s1", "/x"); await c.restore("s1");
       expect((c as any).s.get("s1").extras.map((e: any) => e.pinned)).toEqual([99]); // restored although the root MR was not detected before
-      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", 99); // any later save rewrites the list ...
+      await c.track("s1", 56).catch(() => {}); await c.untrack("s1", "up/p!99"); // an upstream MR is another project, so it is named with it; any later save rewrites the list ...
       expect(saved.s1).toEqual([{ path: "gone/proj", number: 7 }]); // ... and keeps the one that could not be restored
     });
     test("a saved MR that fails to restore for a transient reason is retried, and the user is told once", async () => {
@@ -649,6 +649,32 @@ describe("merge requests of other projects", () => {
     c.untrack("s1", "x/other!56");
     expect(c.view("s1").mrs).toBeUndefined();
     expect(() => c.untrack("s1", "56")).toThrow("not one of");
+  });
+  test("a fork's upstream is another project: its merge requests are named with their project, so a bare number is never ambiguous", async () => {
+    const up = { host: "h", path: "up/stream" };
+    const w = world(); w.cr.repo = up; w.cr.number = 5; // the branch's own MR lives upstream (fork); the fork itself is g/p
+    const p = w.provider as any;
+    p.findRepo = async (path: string) => (path === "up/stream" ? up : path === "g/p" ? repo : undefined);
+    p.getChangeRequest = async (r: any, n: number) => ({ ...w.cr, repo: r, number: n, title: `${r.path}!${n}`, url: `http://x/${r.path}/${n}` });
+    p.listPipelines = async () => w.pipes; p.listJobs = async () => w.jobs;
+    const { c } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    expect((await c.track("s1", "up/stream!7")).ref).toBe("up/stream!7"); // upstream, not the session's own project
+    expect((await c.track("s1", "9")).ref).toBe("9"); // the session's own project keeps the bare number
+    await expect(c.track("s1", "5")).rejects.toThrow("already watched"); // the fork's persisted key does not tell the two projects apart yet, so this one is refused rather than mixed up
+    expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["5", "up/stream!7", "9"]);
+    expect((await c.mrStatus("s1", "5")).mr.project).toBe("up/stream"); // bare 5 is the branch's own
+    expect((await c.mrStatus("s1", "9")).mr.project).toBe("g/p");
+    expect((await c.mrStatus("s1", "up/stream!7")).mr.project).toBe("up/stream");
+    c.untrack("s1", "up/stream!7"); expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["5", "9"]);
+  });
+  test("project paths are validated before any comparison or lookup", async () => {
+    const asked: string[] = [];
+    const { c } = cross({ allowProject: (path) => path.startsWith("x/") });
+    c.attach("s1", "/x"); await c.enable("s1");
+    for (const bad of ["x/../g/p!7", "x//other!7", "x/./other!7", "x/ot her!7", "x/other%2f..!7", "/x/other!7"]) await expect(c.track("s1", bad)).rejects.toThrow(/not a valid project path|not a merge request/);
+    await expect(c.track("s1", "x/../g/p!7", "user")).rejects.toThrow("not a valid project path"); // not even the user's reach
+    expect(asked).toEqual([]); expect(c.view("s1").mrs).toBeUndefined();
   });
   test("a cross-project MR is saved with its project and comes back after a restart without the agent's limits", async () => {
     const saved: Record<string, any[]> = {};

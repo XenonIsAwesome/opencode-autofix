@@ -18,8 +18,14 @@ export const DEFAULT_CONFIG: Config = {
   watch: { allowedProjects: [] },
 };
 
+/** A project path as a forge writes it: segments of letters, digits, `_`, `.` and `-` joined by `/`; no empty segment, and no `.` or `..` segment. */
+export function validProjectPath(path: string): boolean {
+  return /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path) && !path.split("/").some((seg) => seg === "." || seg === "..");
+}
+
 /** Does `path` match one of the allowed project patterns (exact path, or `group/*`)? Case-insensitive. */
 export function projectAllowed(patterns: readonly string[], path: string): boolean {
+  if (!validProjectPath(path)) return false;
   const p = path.toLowerCase();
   return patterns.some((raw) => { const a = raw.trim().toLowerCase().replace(/^\/+|\/+$/g, ""); return a.endsWith("/*") ? p.startsWith(a.slice(0, -1)) : a === p; });
 }

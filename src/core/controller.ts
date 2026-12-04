@@ -7,6 +7,7 @@ import { EventQueue, type AutofixEvent } from "./events";
 import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
 import { renderBatch } from "./templates";
+import { validProjectPath } from "../config";
 import { ciDetail, deriveCi, mrPipeline, type CiDetail, type CiState, type MrEntry, type Summary } from "./view";
 
 export type Status =
@@ -231,10 +232,20 @@ export class Controller {
   private local(root: Sess, path: string): boolean {
     return [root.res?.repo.path, root.cr?.repo.path].some((p) => p !== undefined && p.toLowerCase() === path.toLowerCase());
   }
+  /**
+   * Does a bare number name this unit? Only the branch's own merge request and merge requests of the session's own project do. A fork's upstream is
+   * allowed for the agent but is another project: its numbers may repeat the session's, so they are always qualified. When the branch's own MR lives
+   * upstream and an added MR of the session's project has the same number, the added one is qualified too.
+   */
+  private bare(root: Sess, u: Sess): boolean {
+    if (!u.cr) return false;
+    if (u === root) return true;
+    return root.res?.repo.path.toLowerCase() === u.cr.repo.path.toLowerCase() && root.cr?.number !== u.cr.number;
+  }
   /** How tools, commands and the UI name a unit: its number in the session's own project, `group/project!number` in another. */
   refOf(root: Sess, u: Sess): string | undefined {
     const cr = u.cr; if (!cr) return undefined;
-    return this.local(root, cr.repo.path) ? String(cr.number) : `${cr.repo.path}!${cr.number}`;
+    return this.bare(root, u) ? String(cr.number) : `${cr.repo.path}!${cr.number}`;
   }
   /** The watched unit a ref names: a bare number or `!number` means this project's (or the upstream's), `group/project!number` any project. */
   private find(root: Sess, ref: number | string): Sess | undefined {
@@ -243,7 +254,7 @@ export class Controller {
     const units = this.units(root);
     if (q) return units.find((u) => this.is(u, q[1]!, Number(q[2])));
     const n = Number(text.replace("!", ""));
-    return Number.isInteger(n) ? units.find((u) => u.cr?.number === n && this.local(root, u.cr.repo.path)) : undefined;
+    return Number.isInteger(n) ? units.find((u) => u.cr?.number === n && this.bare(root, u)) : undefined;
   }
   /**
    * Start watching another merge request in this session: by number in this project, `group/project!number`, or by address.
@@ -255,13 +266,15 @@ export class Controller {
     const res = await this.d.resolve(root.dir);
     if (!res.ok) throw new Error(`cannot reach the forge for this directory: ${res.detail}`);
     if (!root.cr) await this.detect(root);
-    const allow = (path: string) => by === "user" || this.local(root, path) || !!this.d.allowProject?.(path);
+    // Only a well-formed project path is ever compared or looked up (no "..", empty or odd segments), so the check never depends on how the provider encodes it.
+    const allow = (path: string) => validProjectPath(path) && (by === "user" || this.local(root, path) || !!this.d.allowProject?.(path));
     let repo: RepoRef; let number: number;
     const text = String(ref).trim();
     const q = /^([^\s/][^\s!]*)!(\d+)$/.exec(text);
     if (/^!?\d+$/.test(text)) { repo = res.repo; number = Number(text.replace("!", "")); }
     else if (q) {
       // The path is checked before the forge is asked anything about it.
+      if (!validProjectPath(q[1]!)) throw new PermanentError(`not a valid project path: ${q[1]!.slice(0, 80)}`);
       if (!allow(q[1]!)) throw new PermanentError(this.refusal(root, res, q[1]!));
       const found = await res.provider.findRepo(q[1]!);
       if (!found) throw new Error(`project ${q[1]} not found (or no access)`);
@@ -525,7 +538,7 @@ export class Controller {
     if (batch.some((e) => e.kind === "pipeline-passed")) { s.counter.onPass(); if (s.status === "needs-you") s.status = "watching"; } // a pass resets the counter
     this.persistMr(s, batch.some((e) => e.kind === "pipeline-failed"));
     if (!toSend.length || this.gone(s)) { s.working = false; return; } // nothing to send, or removed while the needs-you comment was in flight
-    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: this.refOf(s.owner, s)! } : undefined, project: s.owner && !this.local(s.owner, s.cr.repo.path) ? s.cr.repo.path : undefined });
+    const text = renderBatch(toSend, { number: s.cr.number, branch: s.cr.sourceBranch, headSha: s.cr.headSha, url: s.cr.url, tailLines: this.d.logTailLines!, tool: s.owner ? { mr: this.refOf(s.owner, s)! } : undefined, project: s.owner && !this.bare(s.owner, s) ? s.cr.repo.path : undefined });
     s.working = true; if (s.status !== "needs-you") s.status = "working";
     try { await this.d.host.deliver(s.id, `autofix-${toSend.map((e) => e.id).join(",").slice(0, 60)}-${this.d.now!()}`, text, `autofix: ${toSend.map((e) => e.kind).join(", ")}`); }
     catch (e) {
@@ -549,7 +562,7 @@ export class Controller {
   private entry(u: Sess): MrEntry | undefined {
     const cr = u.cr; if (!cr) return undefined;
     const root = this.root(u);
-    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.local(root, cr.repo.path) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
   }
   private summarize(s: Sess): Summary {
     const own = this.entry(s);
