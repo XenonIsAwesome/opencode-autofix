@@ -6,9 +6,9 @@ import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 import * as host from "@opencode/plugin/gui";
 // Also a namespace import: the review plugin's `Changes` contract opens the changes window; a host without it keeps the panel list.
 import * as reviewHost from "@opencode/plugin/gui/review";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -66,6 +66,11 @@ export const CSS = `
 .af-rc-open{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
 .af-rc-open:hover{background:rgba(127,127,127,.22);color:var(--af-fg,var(--text-strong,inherit))}
 .af-rc-body{padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+.af-rc-head.tog{cursor:pointer;user-select:none}
+.af-rc-chev{width:12px;flex:none;text-align:center;color:var(--af-weak,var(--text-weak,#8b949e));font-size:11px}
+.af-rc-badge{flex:none;font-size:11px;padding:0 6px;border-radius:9px;color:#3fb950;border:1px solid rgba(63,185,80,.5)}
+.af-rc-collapsed .af-rc-head{border-bottom:none}
+.af-rc-collapsed .af-rc-body,.af-rc-collapsed .af-rc-note+.af-rc-note{display:none}
 [data-af-custom]>[data-component="line-comment-v2"]{display:none!important}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
@@ -85,13 +90,23 @@ code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-
 const EXT_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>';
 /** Host comment id -> the GitLab thread it was made from. The review window draws its own card for these (see decorateComments). */
 const threadOf = new Map<string, ReviewThread>();
+/** Which threads are folded (shared by the review window and the panel list). */
+const collapse = createCollapse();
+/** Draws the cards of the review window again (set by installReviewStyle). */
+let redecorate: (() => void) | undefined;
 const el = (doc: Document, tag: string, cls: string, text?: string) => { const e = doc.createElement(tag); e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 /** The card of a thread, drawn by the plugin instead of the host's comment box: per note a head (picture, name, open-on-GitLab button) and the text under it. */
 export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: string) => void): HTMLElement {
-  const card = el(doc, "div", "af-rc"); card.setAttribute("data-testid", "autofix-review-card");
+  const card = el(doc, "div", "af-rc"); card.setAttribute("data-testid", "autofix-review-card"); card.setAttribute("data-resolved", String(t.resolved));
+  let chev: HTMLElement | undefined;
+  const paint = (collapsed: boolean) => { card.classList.toggle("af-rc-collapsed", collapsed); if (chev) chev.textContent = collapsed ? "\u25B8" : "\u25BE"; };
   t.notes.forEach((n, i) => {
     const who = authorLabel(n);
     const note = el(doc, "div", "af-rc-note"); const head = el(doc, "div", "af-rc-head");
+    if (i === 0) { // the head of the first note folds and unfolds the whole thread
+      head.classList.add("tog"); chev = el(doc, "span", "af-rc-chev", ""); head.append(chev); head.setAttribute("data-testid", "autofix-thread-toggle");
+      head.addEventListener("click", () => { const next = !card.classList.contains("af-rc-collapsed"); collapse.set(t.id, next); paint(next); });
+    }
     const initials = el(doc, "span", "af-rc-av af-rc-ini", who.initials);
     if (n.avatarUrl) {
       const img = doc.createElement("img"); img.className = "af-rc-av"; img.src = n.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer";
@@ -101,17 +116,22 @@ export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: stri
     if (who.user) head.append(el(doc, "span", "af-rc-user", who.user));
     const lines = i === 0 ? lineRange(t.line, t.endLine) : "";
     if (lines) head.append(el(doc, "span", "af-rc-lines", lines));
+    if (i === 0 && t.resolved) head.append(el(doc, "span", "af-rc-badge", "Resolved"));
     head.append(el(doc, "span", "af-rc-sp"));
     const btn = el(doc, "button", "af-rc-open") as HTMLButtonElement; btn.type = "button"; btn.title = "Open on GitLab"; btn.setAttribute("aria-label", "Open comment on GitLab"); btn.setAttribute("data-testid", "autofix-comment-open"); btn.innerHTML = EXT_SVG;
     btn.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); open(n.url); });
     head.append(btn); note.append(head, el(doc, "div", "af-rc-body", n.body)); card.append(note);
   });
+  paint(collapse.isCollapsed(t));
   return card;
 }
 /** Puts the plugin's card into every host comment box that was made from a GitLab thread, and hides the host's own box. */
 function decorateComments(doc: Document, open: (url: string) => void) {
   for (const w of Array.from(doc.querySelectorAll("[data-comment-id]")) as HTMLElement[]) {
-    const t = threadOf.get(w.getAttribute("data-comment-id") ?? ""); if (!t || w.querySelector(":scope > .af-rc")) continue;
+    const t = threadOf.get(w.getAttribute("data-comment-id") ?? ""); if (!t) continue;
+    const shown = w.querySelector(":scope > .af-rc");
+    if (shown && shown.getAttribute("data-resolved") === String(t.resolved)) continue;
+    shown?.remove(); // the thread was resolved (or reopened) since the card was drawn
     const card = buildThreadCard(doc, t, open);
     // Colours come from the host's own comment box, so the card fits whatever theme is on.
     try {
@@ -150,8 +170,9 @@ export function installReviewStyle(open: (url: string) => void, doc: Document = 
   };
   const mo = typeof MutationObserver === "function" && doc.body ? new MutationObserver(later) : undefined;
   mo?.observe(doc.body, { childList: true, subtree: true });
+  redecorate = later;
   later();
-  return () => { mo?.disconnect(); for (const w of watched) w.disconnect(); if (timer !== undefined) clearTimeout(timer); };
+  return () => { mo?.disconnect(); if (redecorate === later) redecorate = undefined; for (const w of watched) w.disconnect(); if (timer !== undefined) clearTimeout(timer); };
 }
 
 const svg = (children: any, color: string) => (
@@ -175,6 +196,32 @@ const CommentIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="
 function Avatar(props: { url?: string; initials: string }) {
   const [failed, setFailed] = createSignal(false);
   return <Show when={props.url && !failed()} fallback={<span class="af-rc-av af-rc-ini">{props.initials}</span>}><img class="af-rc-av" src={props.url} alt="" referrerpolicy="no-referrer" on:error={() => setFailed(true)} /></Show>;
+}
+/** One comment thread in the panel list: picture, name, open button and text per note; the head of the first note folds the thread (resolved ones start folded). */
+function ThreadCard(props: { t: ReviewThread; open: (url: string) => void }) {
+  const [folded, setFolded] = createSignal(collapse.isCollapsed(props.t));
+  return (
+    <div class="af-rc" classList={{ "af-rc-collapsed": folded() }} data-testid="autofix-thread" data-resolved={String(props.t.resolved)}>
+      <For each={props.t.notes}>{(n, i) => {
+        const who = authorLabel(n);
+        return (
+          <div class="af-rc-note">
+            <div class="af-rc-head" classList={{ tog: i() === 0 }} data-testid={i() === 0 ? "autofix-thread-toggle" : undefined} on:click={() => { if (i() !== 0) return; const next = !folded(); collapse.set(props.t.id, next); setFolded(next); }}>
+              <Show when={i() === 0}><span class="af-rc-chev">{folded() ? "\u25B8" : "\u25BE"}</span></Show>
+              <Avatar url={n.avatarUrl} initials={who.initials} />
+              <span class="af-rc-name">{who.name}</span>
+              <Show when={who.user}><span class="af-rc-user">{who.user}</span></Show>
+              <Show when={i() === 0 && lineRange(props.t.line, props.t.endLine)}><span class="af-rc-lines" title={props.t.file}>{lineRange(props.t.line, props.t.endLine)}</span></Show>
+              <Show when={i() === 0 && props.t.resolved}><span class="af-rc-badge">Resolved</span></Show>
+              <span class="af-rc-sp" />
+              <button type="button" class="af-rc-open" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={(e: MouseEvent) => { e.stopPropagation(); props.open(n.url); }}><ExtIcon /></button>
+            </div>
+            <div class="af-rc-body">{n.body}</div>
+          </div>
+        );
+      }}</For>
+    </div>
+  );
 }
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
@@ -253,15 +300,22 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
 
   const [review, setReview] = createSignal<{ mr: string; threads: ReviewThread[] } | undefined>();
   const [reviewErr, setReviewErr] = createSignal<string | undefined>();
-  const showComments = async (mr: string) => {
+  /** Read the threads of a merge request into the list and the review window (resolved ones too: they show folded). */
+  const loadComments = async (mr: string, toWindow: boolean) => {
     const id = props.sessionID; if (!id) return;
-    if (review()?.mr === mr) { setReview(undefined); return; }
     try {
       const r = await call("threads", { sessionID: id, ref: mr });
-      const openThreads = unresolved(r.threads ?? []); setReviewErr(undefined); setReview({ mr, threads: openThreads });
-      toReview(mr, openThreads);
+      const all: ReviewThread[] = r.threads ?? []; setReviewErr(undefined); setReview({ mr, threads: all });
+      if (toWindow) toReview(mr, all);
+      else { for (const [cid, old] of threadOf) { const fresh = all.find((x) => x.id === old.id); if (fresh) threadOf.set(cid, fresh); } redecorate?.(); } // cards already in the review window follow the thread
     } catch (e: any) { setReviewErr(String(e?.message ?? e?.type ?? e)); setReview({ mr, threads: [] }); }
   };
+  const showComments = async (mr: string) => {
+    if (review()?.mr === mr) { setReview(undefined); return; }
+    await loadComments(mr, true);
+  };
+  // While the list is open it follows the merge request: a thread that gets resolved folds by itself.
+  createEffect(on(sum, () => { const r = untrack(review); if (r) void loadComments(r.mr, false); }, { defer: true }));
   const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
   // Merge requests of this project or of another one (group/project!number, a number or an address) are added here; the agent adds its own through its tool.
   const [adding, setAdding] = createSignal(false);
@@ -309,29 +363,10 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
       </div>
       <Show when={review()}>
         <div class="af-review" data-testid="autofix-review" on:click={(e: MouseEvent) => e.stopPropagation()}>
-          <div class="af-rhead"><span>Unresolved comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
+          <div class="af-rhead"><span>Comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
           <Show when={reviewErr()}><div class="af-err">{reviewErr()}</div></Show>
-          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No unresolved comments.</div></Show>
-          <For each={review()!.threads}>{(t) => (
-            <div class="af-rc" data-testid="autofix-thread">
-              <For each={t.notes}>{(n, i) => {
-                const who = authorLabel(n);
-                return (
-                  <div class="af-rc-note">
-                    <div class="af-rc-head">
-                      <Avatar url={n.avatarUrl} initials={who.initials} />
-                      <span class="af-rc-name">{who.name}</span>
-                      <Show when={who.user}><span class="af-rc-user">{who.user}</span></Show>
-                      <Show when={i() === 0 && lineRange(t.line, t.endLine)}><span class="af-rc-lines" title={t.file}>{lineRange(t.line, t.endLine)}</span></Show>
-                      <span class="af-rc-sp" />
-                      <button type="button" class="af-rc-open" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={() => open(n.url)}><ExtIcon /></button>
-                    </div>
-                    <div class="af-rc-body">{n.body}</div>
-                  </div>
-                );
-              }}</For>
-            </div>
-          )}</For>
+          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No comments.</div></Show>
+          <For each={review()!.threads}>{(t) => <ThreadCard t={t} open={open} />}</For>
         </div>
       </Show>
       <Show when={pop()?.kind === "menu" && current()}>

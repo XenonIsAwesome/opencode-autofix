@@ -85,3 +85,16 @@ test("author label", () => {
   expect(authorLabel({ author: "xenon" })).toEqual({ name: "xenon", initials: "X", user: undefined });
   expect(authorLabel({ author: "", name: "" }).initials).toBe("?");
 });
+
+import { createCollapse } from "../../src/ui/model";
+describe("createCollapse", () => {
+  test("resolved threads start folded, open ones unfolded; a thread resolved meanwhile folds once; the user's choice sticks", () => {
+    const c = createCollapse();
+    expect(c.isCollapsed({ id: "a", resolved: true })).toBe(true);
+    expect(c.isCollapsed({ id: "b", resolved: false })).toBe(false);
+    c.set("a", false); expect(c.isCollapsed({ id: "a", resolved: true })).toBe(false); // opened by the user: stays open
+    expect(c.isCollapsed({ id: "b", resolved: true })).toBe(true); // b was open when last seen and is resolved now
+    c.set("b", false); expect(c.isCollapsed({ id: "b", resolved: true })).toBe(false); // opened again: no second auto-fold
+    c.set("b", true); expect(c.isCollapsed({ id: "b", resolved: false })).toBe(true); // folded by the user, still folded when reopened upstream
+  });
+});

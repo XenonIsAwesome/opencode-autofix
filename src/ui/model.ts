@@ -59,6 +59,21 @@ export function authorLabel(n: { author: string; name?: string }): { name: strin
   const letters = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => Array.from(w)[0]!.toUpperCase()).join("");
   return { name, user: n.author && n.author !== name ? `@${n.author}` : undefined, initials: letters || "?" };
 }
+/**
+ * Which comment threads are shown collapsed. A resolved thread starts collapsed, an open one expanded; what the user toggles stays. A thread that was open when it was
+ * last seen and is resolved now collapses by itself (once: the user may open it again).
+ */
+export function createCollapse() {
+  const chosen = new Map<string, boolean>(); const resolvedSeen = new Map<string, boolean>();
+  return {
+    isCollapsed(t: { id: string; resolved: boolean }): boolean {
+      const was = resolvedSeen.get(t.id); resolvedSeen.set(t.id, t.resolved);
+      if (was === false && t.resolved) chosen.set(t.id, true);
+      return chosen.get(t.id) ?? t.resolved;
+    },
+    set(id: string, collapsed: boolean) { chosen.set(id, collapsed); },
+  };
+}
 /** The threads still open (what the comment count counts): a resolvable thread that is not resolved. */
 export const unresolved = (threads: ReviewThread[]) => threads.filter((t) => t.resolvable === true && !t.resolved);
 /** The threads the review window can show: those on a line of a file. */
