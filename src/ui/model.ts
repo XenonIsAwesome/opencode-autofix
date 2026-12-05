@@ -114,6 +114,15 @@ export function ciPanel(d: CiDetail | undefined): { failed: CiJob[]; rows: CiRow
   return { failed: d.failed, rows: d.failed.length ? [] : all.filter((r) => r.count > 0), summary: d.failed.length ? ciSummaryText(d) : "", pipelineUrl: d.pipelineUrl };
 }
 
+/**
+ * Can the comments of this merge request be shown? They go into the review window of the session's own project, whose files they are about, so a merge request of another
+ * project (a fork's upstream included) cannot; `title` says why (the disabled button's tooltip).
+ */
+export function commentsButton(m: MrView): { enabled: boolean; title: string } {
+  return m.project
+    ? { enabled: false, title: `Comments of a merge request in another project (${m.project}) cannot be shown here: they are about files of that project. Open it on GitLab.` }
+    : { enabled: true, title: "Show comments" };
+}
 /** Is autofix on for this merge request: its own state, else (an older plugin version) the session's. */
 export const mrEnabled = (e: MrEntry, s: Summary | undefined) => e.mr.enabled ?? !!s?.enabled;
 

@@ -98,3 +98,11 @@ describe("createCollapse", () => {
     c.set("b", true); expect(c.isCollapsed({ id: "b", resolved: false })).toBe(true); // folded by the user, still folded when reopened upstream
   });
 });
+
+import { commentsButton } from "../../src/ui/model";
+test("the comments button is off for a merge request of another project", () => {
+  const mr = { number: 7, title: "t", url: "u", state: "open" as const, comments: 2 };
+  expect(commentsButton(mr)).toEqual({ enabled: true, title: "Show comments" });
+  const other = commentsButton({ ...mr, project: "grp/other" });
+  expect(other.enabled).toBe(false); expect(other.title).toContain("grp/other");
+});

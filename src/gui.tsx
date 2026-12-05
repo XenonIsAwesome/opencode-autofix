@@ -8,7 +8,7 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -53,6 +53,8 @@ export const CSS = `
 .af-err{margin-top:4px;color:#f85149;font-size:12px}
 .af-meta .af-cm{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;border-radius:4px;padding:0 3px}
 .af-meta .af-cm:hover{background:rgba(127,127,127,.18);color:var(--text-strong,inherit)}
+.af-meta .af-cm:disabled{cursor:not-allowed;opacity:.5}
+.af-meta .af-cm:disabled:hover{background:none;color:inherit}
 .af-review{padding:8px 12px;border-top:1px solid rgba(127,127,127,.25)}
 .af-rhead{display:flex;align-items:center;justify-content:space-between;color:var(--text-weak,#8b949e);padding:2px 0 6px}
 .af-rc{box-sizing:border-box;width:100%;contain:inline-size;border:1px solid rgba(127,127,127,.35);border-radius:10px;background:var(--af-bg,var(--surface-raised-stronger-non-alpha,#fff));color:var(--af-fg,var(--text-strong,inherit));font-family:var(--font-family-sans,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:13px;line-height:1.4;overflow:hidden;text-align:left;white-space:normal;margin-bottom:8px}
@@ -376,7 +378,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
                 <div class="af-meta">
                   <For each={metaParts(mr())}>{(part) => (
                     <Show when={part.kind === "comments"} fallback={<span style={{ color: part.kind === "additions" ? COLORS.green : part.kind === "deletions" ? COLORS.red : undefined }} title={part.kind === "id" && mr().project ? `Project ${mr().project}` : undefined}>{part.text}</span>}>
-                      <button type="button" class="af-cm" aria-label="Show comments" title="Show comments" data-testid="autofix-comments" on:click={(e: MouseEvent) => { e.stopPropagation(); void showComments(mrRef(mr())); }}><CommentIcon />{part.text}</button>
+                      <button type="button" class="af-cm" disabled={!commentsButton(mr()).enabled} aria-label="Show comments" title={commentsButton(mr()).title} data-testid="autofix-comments" on:click={(e: MouseEvent) => { e.stopPropagation(); if (commentsButton(mr()).enabled) void showComments(mrRef(mr())); }}><CommentIcon />{part.text}</button>
                     </Show>
                   )}</For>
                 </div>
