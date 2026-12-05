@@ -49,6 +49,14 @@ export function metaParts(m: MrView): { kind: "id" | "additions" | "deletions" |
   if (m.comments !== undefined && m.comments > 0) out.push({ kind: "comments", text: String(m.comments) });
   return out;
 }
+/** The text of a thread as a line comment in the desktop's review window: every note as `@author: text`, then the address of the first note on the forge. */
+export function hostComment(t: ReviewThread): string {
+  const body = t.notes.map((n) => `@${n.author}: ${n.body}`).join("\n\n");
+  return t.notes[0]?.url ? `${body}\n\n${t.notes[0].url}` : body;
+}
+/** The threads the review window can show: those on a line of a file. */
+export const onLines = (threads: ReviewThread[]) => threads.filter((t) => t.file && t.line !== undefined);
+
 export interface ReviewNote { id: number; author: string; body: string; updatedAt: string; url: string }
 export interface ReviewThread { id: string; resolved: boolean; file?: string; line?: number; endLine?: number; notes: ReviewNote[] }
 

@@ -4,9 +4,11 @@
 import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 // A namespace import, not `{ SettingsPage }`: a host that does not export it must leave the plugin (and its panel) loading, with only the settings row missing.
 import * as host from "@opencode/plugin/gui";
+// Also a namespace import: the review plugin's `Changes` contract opens the changes window; a host without it keeps the panel list.
+import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, lineRange, metaParts, mrIcon, mrRef } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -63,6 +65,48 @@ export const CSS = `
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
 
+/**
+ * The comment cards in the host's review window sit in the additions half of a split diff, shrunk to their text. The card and its wrappers are light-DOM
+ * children of the diff's `diffs-container`, so REVIEW_CSS (page styles) makes them fill their box; the box itself belongs to the diff's shadow root, where SHADOW_CSS
+ * stretches it over both halves: the additions half is as wide as the deletions half, so twice its width plus the two number columns, starting that far to the left, above the gutter.
+ */
+export const REVIEW_CSS = `
+div:has(> [data-component="line-comment-v2"]),div:has(> div > [data-component="line-comment-v2"]){width:100%!important;max-width:none!important;box-sizing:border-box!important}
+[data-component="line-comment-v2"],[data-slot="line-comment-v2-shell"],[data-slot="line-comment-v2-column"],[data-slot="line-comment-v2-text"]{width:100%!important;max-width:none!important;box-sizing:border-box!important}
+`;
+export const SHADOW_CSS = `
+code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:5!important}
+`;
+/** Adds SHADOW_CSS to the shadow root of every diff now on the page and of those that appear later. Returns what undoes it. */
+export function installReviewStyle(doc: Document = document): () => void {
+  const sheets = new WeakMap<ShadowRoot, CSSStyleSheet | HTMLStyleElement>();
+  const watched = new Set<MutationObserver>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const later = () => { if (timer === undefined) timer = setTimeout(() => { timer = undefined; try { patch(doc); } catch { /* a page we cannot read keeps the host's own width */ } }, 100); };
+  // An adopted style sheet survives the diff re-rendering its root; the observer on the root puts it back should the host replace the list.
+  const apply = (sr: ShadowRoot) => {
+    let sheet = sheets.get(sr);
+    if (!sheet) {
+      try { const sh = new CSSStyleSheet(); sh.replaceSync(SHADOW_CSS); sheet = sh; } catch { const st = doc.createElement("style"); st.textContent = SHADOW_CSS; sheet = st; }
+      sheets.set(sr, sheet);
+      const mo = new MutationObserver(later); mo.observe(sr, { childList: true }); watched.add(mo);
+    }
+    if (sheet instanceof CSSStyleSheet) { if (!sr.adoptedStyleSheets.includes(sheet)) sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, sheet]; }
+    else if (!sheet.isConnected) sr.append(sheet);
+  };
+  const patch = (root: ParentNode, depth = 0) => {
+    for (const e of Array.from(root.querySelectorAll("*")) as HTMLElement[]) {
+      const sr = e.shadowRoot; if (!sr || depth > 4) continue;
+      if (e.localName === "diffs-container") apply(sr);
+      patch(sr, depth + 1);
+    }
+  };
+  const mo = typeof MutationObserver === "function" && doc.body ? new MutationObserver(later) : undefined;
+  mo?.observe(doc.body, { childList: true, subtree: true });
+  later();
+  return () => { mo?.disconnect(); for (const w of watched) w.disconnect(); if (timer !== undefined) clearTimeout(timer); };
+}
+
 const svg = (children: any, color: string) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={color} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{children}</svg>
 );
@@ -78,7 +122,8 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
     </Show>
   );
 }
-const CommentIcon = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 3v-3H3.5a1 1 0 0 1-1-1z" /></svg>;
+// An outlined left speech bubble (like the 🗨 glyph): a rounded bubble with the tail at the bottom left.
+const CommentIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>;
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
 type Pop = { kind: "menu" | "ci"; mr: string; x: number; y: number };
@@ -95,7 +140,10 @@ function Status(props: { look: { color: string; hollow: boolean; breathing: bool
   );
 }
 
-export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined }) {
+/** Threads already put into the review window (per merge request, thread and number of notes): a comment the user deleted there does not come back by clicking again. */
+const sent = new Set<string>();
+
+export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined; screen?: any; session?: () => any }) {
   const { ctx } = props;
   const [sum, setSum] = createSignal<Summary | undefined>();
   const [pop, setPop] = createSignal<Pop | undefined>();
@@ -129,7 +177,26 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
     const n = (e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr") || mrRef(list[0]!.mr);
     setPop(at("menu", n, e.clientX, e.clientY, 190));
   };
-  // Clicking the comment count opens the host's changes/review window when this desktop has one (probed, since its API is not public); the comments are always listed in the panel as well.
+  // Clicking the comment count puts the merge request's line comments into the desktop's changes/review window (the session's line comments, where each shows on its file with "Add to prompt") and opens it; the comments are also listed in the panel, where each has a button to open it on GitLab.
+  const toReview = (mr: string, threads: ReviewThread[]) => {
+    try {
+      const comments = props.screen?.comment; const session = props.session?.();
+      if (!comments) return;
+      let first: string | undefined;
+      for (const t of onLines(threads)) {
+        first ??= t.file;
+        const key = `${props.sessionID}|${mr}|${t.id}|${t.notes.length}`;
+        if (sent.has(key)) continue;
+        sent.add(key);
+        const text = hostComment(t); const start = t.line!; const end = t.endLine ?? start;
+        if (!comments.list(t.file).some((c: any) => c.comment === text && c.selection?.start === start)) comments.add({ file: t.file, selection: { start, end, side: "additions" }, comment: text });
+      }
+      try { ctx.commands?.run?.("review.open"); } catch { /* not a command of this desktop */ }
+      const live = ctx.use?.((reviewHost as any).Changes)?.();
+      if (live?.status === "active" && session) { if (first) live.value.focus(session, first); else live.value.open(session); }
+    } catch { /* the list in the panel is the fallback */ }
+  };
+
   const [review, setReview] = createSignal<{ mr: string; threads: ReviewThread[] } | undefined>();
   const [reviewErr, setReviewErr] = createSignal<string | undefined>();
   const showComments = async (mr: string) => {
@@ -138,7 +205,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
     try {
       const r = await call("threads", { sessionID: id, ref: mr });
       setReviewErr(undefined); setReview({ mr, threads: r.threads ?? [] });
-      for (const open of [ctx.review?.open, ctx.ui?.review?.open, ctx.panel?.open]) if (typeof open === "function") { try { void open.call(undefined, { sessionID: id, tab: "review" }); } catch { /* the panel list below is the fallback */ } break; }
+      toReview(mr, r.threads ?? []);
     } catch (e: any) { setReviewErr(String(e?.message ?? e?.type ?? e)); setReview({ mr, threads: [] }); }
   };
   const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
@@ -259,7 +326,8 @@ export function DefaultRow(props: { ctx: any }) {
 
 export default Plugin.define({
   setup(ctx: any) {
-    ctx.add(Style, CSS);
+    ctx.add(Style, CSS + REVIEW_CSS);
+    try { const undo = installReviewStyle(); onCleanup(undo); } catch { /* no document to style */ }
     // The settings panel: a section on the General page. Hosts without SettingsPage (older desktop) just do not get it; the toggle is also `/autofix default on|off`.
     try {
       const SettingsPage = (host as any).SettingsPage;
@@ -273,7 +341,7 @@ export default Plugin.define({
     ctx.add(Panel, {
       id: "mr", region: "side", width: "narrow",
       list: () => [tab],
-      render: (p: any) => <MrCard ctx={ctx} sessionID={p.session.id} directory={p.session.directory} />,
+      render: (p: any) => <MrCard ctx={ctx} sessionID={p.session.id} directory={p.session.directory} screen={p.screen} session={() => p.session} />,
     });
   },
 });

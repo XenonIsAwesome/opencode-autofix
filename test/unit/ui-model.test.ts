@@ -63,3 +63,12 @@ describe("comments in the meta line", () => {
   });
   test("line ranges", () => { expect([lineRange(4, 8), lineRange(4), lineRange(4, 4), lineRange()]).toEqual(["Lines 4–8", "Line 4", "Line 4", ""]); });
 });
+
+import { hostComment, onLines } from "../../src/ui/model";
+describe("review window comments", () => {
+  const t = { id: "T1", resolved: false, file: "src/a.ts", line: 4, endLine: 8, notes: [{ id: 1, author: "x", body: "test", updatedAt: "", url: "http://g/mr#note_1" }, { id: 2, author: "y", body: "ok", updatedAt: "", url: "http://g/mr#note_2" }] };
+  test("text and which threads qualify", () => {
+    expect(hostComment(t)).toBe("@x: test\n\n@y: ok\n\nhttp://g/mr#note_1");
+    expect(onLines([t, { ...t, id: "T2", file: undefined }, { ...t, id: "T3", line: undefined }]).map((x) => x.id)).toEqual(["T1"]);
+  });
+});

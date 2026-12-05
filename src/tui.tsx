@@ -115,7 +115,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
         <box flexDirection="column" flexGrow={1}>
           <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" attributes={UNDERLINE} content={e.mr.title} onMouseUp={() => openUrl(e.mr.url)} />
           <box flexDirection="row" gap={1}>
-            <For each={metaParts(e.mr)}>{(p) => <text fg={p.kind === "additions" ? COLORS.green : p.kind === "deletions" ? COLORS.red : COLORS.gray} content={p.kind === "comments" ? `✉ ${p.text}` : p.text} />}</For>
+            <For each={metaParts(e.mr)}>{(p) => <text fg={p.kind === "additions" ? COLORS.green : p.kind === "deletions" ? COLORS.red : COLORS.gray} content={p.kind === "comments" ? `\u{1F5E8}\uFE0E ${p.text}` : p.text} />}</For>
             <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
           </box>
         </box>

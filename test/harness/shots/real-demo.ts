@@ -33,5 +33,13 @@ writeFileSync(join(proj, "opencode.json"), JSON.stringify({ model: "mock/mock-1"
 writeFileSync(join(proj, "README.md"), "demo\n");
 const git = (...a: string[]) => execFileSync("git", ["-C", proj, ...a], { stdio: "ignore" });
 git("init", "-q", "-b", "feat"); git("config", "user.email", "a@b"); git("config", "user.name", "n"); git("add", "."); git("commit", "-qm", "init"); git("remote", "add", "origin", `${gl.url}/g/p.git`);
+// The desktop app opens the profile's home folder as its project, so that is a git repo too: a file the comment is on (lines 4-8) with an uncommitted change.
+mkdirSync(join(home, "src"), { recursive: true });
+writeFileSync(join(home, ".gitignore"), ".config\n.local\n.cache\n.pki\n.gtk*\n.fontconfig\n");
+const lines = (extra: string) => Array.from({ length: 12 }, (_, i) => `export const line${i + 1} = ${i + 1}; ${extra}`).join("\n") + "\n";
+writeFileSync(join(home, "src", "popup.ts"), lines(""));
+const hgit = (...a: string[]) => execFileSync("git", ["-C", home, ...a], { stdio: "ignore" });
+hgit("init", "-q", "-b", "feat"); hgit("config", "user.email", "a@b"); hgit("config", "user.name", "n"); hgit("add", ".gitignore", "src"); hgit("commit", "-qm", "init"); hgit("remote", "add", "origin", `${gl.url}/g/p.git`);
+writeFileSync(join(home, "src", "popup.ts"), lines("// changed"));
 console.log(JSON.stringify({ gitlab: gl.url, home, proj }));
 setInterval(() => {}, 1 << 30);
