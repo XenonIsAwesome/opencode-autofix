@@ -4,9 +4,12 @@
 import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 // A namespace import, not `{ SettingsPage }`: a host that does not export it must leave the plugin (and its panel) loading, with only the settings row missing.
 import * as host from "@opencode/plugin/gui";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+// Also a namespace import: the review plugin's `Changes` contract opens the changes window; a host without it keeps the panel list.
+import * as reviewHost from "@opencode/plugin/gui/review";
+import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrRef, mrShortId } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
+import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
 export const CSS = `
@@ -48,8 +51,167 @@ export const CSS = `
 .af-addbtn:hover{color:var(--text-strong,inherit);text-decoration:underline}
 .af-input{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.4);background:transparent;color:inherit;font:inherit}
 .af-err{margin-top:4px;color:#f85149;font-size:12px}
+.af-meta .af-cm{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;border-radius:4px;padding:0 3px}
+.af-meta .af-cm:hover{background:rgba(127,127,127,.18);color:var(--text-strong,inherit)}
+.af-meta .af-cm:disabled{cursor:not-allowed;opacity:.5}
+.af-meta .af-cm:disabled:hover{background:none;color:inherit}
+.af-review{padding:8px 12px;border-top:1px solid rgba(127,127,127,.25)}
+.af-rhead{display:flex;align-items:center;justify-content:space-between;color:var(--text-weak,#8b949e);padding:2px 0 6px}
+.af-rc{box-sizing:border-box;width:100%;contain:inline-size;border:1px solid rgba(127,127,127,.35);border-radius:10px;background:var(--af-bg,var(--surface-raised-stronger-non-alpha,#fff));color:var(--af-fg,var(--text-strong,inherit));font-family:var(--font-family-sans,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:13px;line-height:1.4;overflow:hidden;text-align:left;white-space:normal;margin-bottom:8px}
+.af-rc-note+.af-rc-note{border-top:1px solid rgba(127,127,127,.25)}
+.af-rc-head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:rgba(127,127,127,.08);border-bottom:1px solid rgba(127,127,127,.2)}
+.af-rc-av{width:20px;height:20px;border-radius:50%;object-fit:cover;flex:none}
+.af-rc-ini{display:grid;place-items:center;font-size:10px;font-weight:600;background:rgba(127,127,127,.3)}
+.af-rc-name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.af-rc-user,.af-rc-lines{color:var(--af-weak,var(--text-weak,#8b949e));white-space:nowrap}
+.af-rc-sp{flex:1}
+.af-rc-open{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
+.af-rc-open:hover{background:rgba(127,127,127,.22);color:var(--af-fg,var(--text-strong,inherit))}
+.af-rc-body{padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+.af-rc-head.tog{cursor:pointer;user-select:none}
+.af-rc-chev{width:12px;flex:none;text-align:center;color:var(--af-weak,var(--text-weak,#8b949e));font-size:11px}
+.af-rc-badge{flex:none;font-size:11px;padding:0 6px;border-radius:9px;color:#3fb950;border:1px solid rgba(63,185,80,.5)}
+.af-rc-collapsed .af-rc-head{border-bottom:none}
+.af-rc-collapsed .af-rc-body,.af-rc-collapsed .af-rc-note+.af-rc-note{display:none}
+.af-rc-ico{display:none;place-items:center;width:20px;height:20px;border-radius:50%;background:rgba(127,127,127,.25);color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
+.af-rc-collapsed .af-rc-ico{display:grid}
+.af-rc-collapsed .af-rc-ini{display:none}
+/* A folded thread in the review window takes no room in the code: only its marker (the author's picture, or a comment icon) stays, in the gutter at the left edge of the commented line. */
+.af-rc-mark{display:none}
+[data-af-custom] .af-rc-collapsed{height:0;margin:0;border:none;background:transparent;overflow:visible;position:relative}
+[data-af-custom] .af-rc-collapsed .af-rc-note{display:none}
+[data-af-custom] .af-rc-collapsed .af-rc-mark{all:unset;display:grid;place-items:center;position:absolute;left:var(--af-mark-left,3px);top:var(--af-mark-top,-20px);width:16px;height:16px;border-radius:50%;cursor:pointer;overflow:hidden;box-sizing:border-box;background:var(--af-bg,#fff);color:var(--af-weak,#6e7781);box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px rgba(127,127,127,.45);z-index:6}
+[data-af-custom] .af-rc-collapsed .af-rc-mark:hover{box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px #4493f8}
+.af-rc-mark img{width:100%;height:100%;object-fit:cover;display:block}
+[data-annotation-slot]:has(.af-rc-collapsed){padding:0!important}
+[data-af-custom]>[data-component="line-comment-v2"]{display:none!important}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
+
+/**
+ * The comment cards in the host's review window sit in the additions half of a split diff, shrunk to their text. The card and its wrappers are light-DOM
+ * children of the diff's `diffs-container`, so REVIEW_CSS (page styles) makes them fill their box; the box itself belongs to the diff's shadow root, where SHADOW_CSS
+ * stretches it over both halves: the additions half is as wide as the deletions half, so twice its width plus the two number columns, starting that far to the left, above the gutter.
+ */
+export const REVIEW_CSS = `
+div:has(> [data-component="line-comment-v2"]),div:has(> div > [data-component="line-comment-v2"]){width:100%!important;max-width:none!important;box-sizing:border-box!important}
+[data-component="line-comment-v2"],[data-slot="line-comment-v2-shell"],[data-slot="line-comment-v2-column"],[data-slot="line-comment-v2-text"]{width:100%!important;max-width:none!important;box-sizing:border-box!important}
+`;
+export const SHADOW_CSS = `
+code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:30!important}
+[data-line-annotation]{overflow:visible!important;z-index:30!important}
+[data-annotation-content]{isolation:auto!important;overflow:visible!important}
+`;
+const COMMENT_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>';
+const EXT_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>';
+/** Host comment id -> the GitLab thread it was made from. The review window draws its own card for these (see decorateComments). */
+const threadOf = new Map<string, ReviewThread>();
+/** Which threads are folded (shared by the review window and the panel list). */
+const collapse = createCollapse();
+/** Draws the cards of the review window again (set by installReviewStyle). */
+let redecorate: (() => void) | undefined;
+const el = (doc: Document, tag: string, cls: string, text?: string) => { const e = doc.createElement(tag); e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+/** The card of a thread, drawn by the plugin instead of the host's comment box: per note a head (picture, name, open-on-GitLab button) and the text under it. */
+export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: string) => void): HTMLElement {
+  const card = el(doc, "div", "af-rc"); card.setAttribute("data-testid", "autofix-review-card"); card.setAttribute("data-resolved", String(t.resolved));
+  let chev: HTMLElement | undefined;
+  const paint = (collapsed: boolean) => { card.classList.toggle("af-rc-collapsed", collapsed); if (chev) chev.textContent = collapsed ? "\u25B8" : "\u25BE"; };
+  t.notes.forEach((n, i) => {
+    const who = authorLabel(n);
+    const note = el(doc, "div", "af-rc-note"); const head = el(doc, "div", "af-rc-head");
+    if (i === 0) { // the head of the first note folds and unfolds the whole thread
+      head.classList.add("tog"); chev = el(doc, "span", "af-rc-chev", ""); head.append(chev); head.setAttribute("data-testid", "autofix-thread-toggle");
+      head.addEventListener("click", () => { const next = !card.classList.contains("af-rc-collapsed"); collapse.set(t.id, next); paint(next); });
+    }
+    const initials = el(doc, "span", "af-rc-av af-rc-ini", who.initials);
+    const icon = el(doc, "span", "af-rc-ico"); icon.innerHTML = COMMENT_SVG; // shown instead of the initials while the thread is folded
+    if (n.avatarUrl) {
+      const img = doc.createElement("img"); img.className = "af-rc-av"; img.src = n.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer";
+      img.onerror = () => img.replaceWith(initials, icon); head.append(img);
+    } else head.append(initials, icon);
+    head.append(el(doc, "span", "af-rc-name", who.name));
+    if (who.user) head.append(el(doc, "span", "af-rc-user", who.user));
+    const lines = i === 0 ? lineRange(t.line, t.endLine) : "";
+    if (lines) head.append(el(doc, "span", "af-rc-lines", lines));
+    if (i === 0 && t.resolved) head.append(el(doc, "span", "af-rc-badge", "Resolved"));
+    head.append(el(doc, "span", "af-rc-sp"));
+    const btn = el(doc, "button", "af-rc-open") as HTMLButtonElement; btn.type = "button"; btn.title = "Open on GitLab"; btn.setAttribute("aria-label", "Open comment on GitLab"); btn.setAttribute("data-testid", "autofix-comment-open"); btn.innerHTML = EXT_SVG;
+    btn.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); open(n.url); });
+    head.append(btn); note.append(head, el(doc, "div", "af-rc-body", n.body)); card.append(note);
+  });
+  // The marker of a folded thread (see the CSS): the first author's picture, else a comment icon; it unfolds the thread.
+  const first = t.notes[0]; const lines = lineRange(t.line, t.endLine);
+  const mark = el(doc, "button", "af-rc-mark") as HTMLButtonElement; mark.type = "button"; mark.setAttribute("data-testid", "autofix-thread-marker");
+  mark.title = `${first ? authorLabel(first).name : "Comment"}${lines ? ` \u00B7 ${lines}` : ""}${t.resolved ? " (resolved)" : ""}`; mark.setAttribute("aria-label", `Show comment${t.resolved ? " (resolved)" : ""}`);
+  const glyph = () => { const s = el(doc, "span", "af-rc-glyph"); s.innerHTML = COMMENT_SVG; return s; };
+  if (first?.avatarUrl) { const img = doc.createElement("img"); img.src = first.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer"; img.onerror = () => img.replaceWith(glyph()); mark.append(img); } else mark.append(glyph());
+  mark.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); collapse.set(t.id, false); paint(false); });
+  card.prepend(mark);
+  paint(collapse.isCollapsed(t));
+  return card;
+}
+/**
+ * Puts the marker of a folded thread at the left edge of the diff, vertically on the last row of the commented line. In a split view the annotation is stretched to the diff's
+ * left edge, in a unified one it sits in the code column, so where the edge is relative to the card is measured (and again whenever the diff changes).
+ */
+function placeMarker(w: HTMLElement, card: HTMLElement) {
+  try {
+    const host = w.closest("diffs-container") as HTMLElement | null; if (!host) return;
+    const left = host.getBoundingClientRect().left - card.getBoundingClientRect().left;
+    const cs = getComputedStyle(host); const row = Number.parseFloat(cs.lineHeight) || (Number.parseFloat(cs.fontSize) || 14) * 1.5;
+    card.style.setProperty("--af-mark-left", `${Math.round(left + 3)}px`);
+    card.style.setProperty("--af-mark-top", `${Math.round(-row / 2 - 8)}px`);
+  } catch { /* the defaults of the marker stay */ }
+}
+/** Puts the plugin's card into every host comment box that was made from a GitLab thread, and hides the host's own box. */
+function decorateComments(doc: Document, open: (url: string) => void) {
+  for (const w of Array.from(doc.querySelectorAll("[data-comment-id]")) as HTMLElement[]) {
+    const t = threadOf.get(w.getAttribute("data-comment-id") ?? ""); if (!t) continue;
+    const shown = w.querySelector(":scope > .af-rc") as HTMLElement | null;
+    if (shown && shown.getAttribute("data-resolved") === String(t.resolved)) { placeMarker(w, shown); continue; }
+    shown?.remove(); // the thread was resolved (or reopened) since the card was drawn
+    const card = buildThreadCard(doc, t, open);
+    // Colours come from the host's own comment box, so the card fits whatever theme is on.
+    try {
+      const shell = w.querySelector('[data-slot="line-comment-v2-shell"]') as HTMLElement | null; const text = w.querySelector('[data-slot="line-comment-v2-text"]') as HTMLElement | null;
+      const bg = shell && getComputedStyle(shell).backgroundColor; const fg = text && getComputedStyle(text).color;
+      if (bg && bg !== "rgba(0, 0, 0, 0)") card.style.setProperty("--af-bg", bg);
+      if (fg) { card.style.setProperty("--af-fg", fg); card.style.setProperty("--af-weak", `color-mix(in srgb, ${fg} 55%, transparent)`); }
+    } catch { /* the defaults of the card stay */ }
+    w.setAttribute("data-af-custom", ""); w.append(card); placeMarker(w, card);
+  }
+}
+
+/** Adds SHADOW_CSS to the shadow root of every diff now on the page and of those that appear later. Returns what undoes it. */
+export function installReviewStyle(open: (url: string) => void, doc: Document = document): () => void {
+  const sheets = new WeakMap<ShadowRoot, CSSStyleSheet | HTMLStyleElement>();
+  const watched = new Set<MutationObserver>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const later = () => { if (timer === undefined) timer = setTimeout(() => { timer = undefined; try { patch(doc); } catch { /* a page we cannot read keeps the host's own width */ } try { decorateComments(doc, open); } catch { /* the host's own box stays */ } }, 100); };
+  // An adopted style sheet survives the diff re-rendering its root; the observer on the root puts it back should the host replace the list.
+  const apply = (sr: ShadowRoot) => {
+    let sheet = sheets.get(sr);
+    if (!sheet) {
+      try { const sh = new CSSStyleSheet(); sh.replaceSync(SHADOW_CSS); sheet = sh; } catch { const st = doc.createElement("style"); st.textContent = SHADOW_CSS; sheet = st; }
+      sheets.set(sr, sheet);
+      const mo = new MutationObserver(later); mo.observe(sr, { childList: true }); watched.add(mo);
+    }
+    if (sheet instanceof CSSStyleSheet) { if (!sr.adoptedStyleSheets.includes(sheet)) sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, sheet]; }
+    else if (!sheet.isConnected) sr.append(sheet);
+  };
+  const patch = (root: ParentNode, depth = 0) => {
+    for (const e of Array.from(root.querySelectorAll("*")) as HTMLElement[]) {
+      const sr = e.shadowRoot; if (!sr || depth > 4) continue;
+      if (e.localName === "diffs-container") apply(sr);
+      patch(sr, depth + 1);
+    }
+  };
+  const mo = typeof MutationObserver === "function" && doc.body ? new MutationObserver(later) : undefined;
+  mo?.observe(doc.body, { childList: true, subtree: true });
+  redecorate = later;
+  later();
+  return () => { mo?.disconnect(); if (redecorate === later) redecorate = undefined; for (const w of watched) w.disconnect(); if (timer !== undefined) clearTimeout(timer); };
+}
 
 const svg = (children: any, color: string) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={color} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{children}</svg>
@@ -64,6 +226,39 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
       </Show>}>
       {svg(<><circle cx="4" cy="3.5" r="1.7" /><circle cx="4" cy="12.5" r="1.7" /><circle cx="12" cy="5" r="1.7" /><path d="M4 5.2v5.6" /><path d="M12 6.7c0 3-8 1.5-8 4" /></>, color())}
     </Show>
+  );
+}
+// An outlined left speech bubble (like the 🗨 glyph): a rounded bubble with the tail at the bottom left.
+const CommentIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>;
+/** A user's picture; the initials in a circle when there is none or it cannot be loaded (e.g. a GitLab that needs a sign-in for pictures). */
+function Avatar(props: { url?: string; initials: string }) {
+  const [failed, setFailed] = createSignal(false);
+  return <Show when={props.url && !failed()} fallback={<><span class="af-rc-av af-rc-ini">{props.initials}</span><span class="af-rc-ico"><CommentIcon /></span></>}><img class="af-rc-av" src={props.url} alt="" referrerpolicy="no-referrer" on:error={() => setFailed(true)} /></Show>;
+}
+/** One comment thread in the panel list: picture, name, open button and text per note; the head of the first note folds the thread (resolved ones start folded). */
+function ThreadCard(props: { t: ReviewThread; open: (url: string) => void }) {
+  const [folded, setFolded] = createSignal(collapse.isCollapsed(props.t));
+  return (
+    <div class="af-rc" classList={{ "af-rc-collapsed": folded() }} data-testid="autofix-thread" data-resolved={String(props.t.resolved)}>
+      <For each={props.t.notes}>{(n, i) => {
+        const who = authorLabel(n);
+        return (
+          <div class="af-rc-note">
+            <div class="af-rc-head" classList={{ tog: i() === 0 }} data-testid={i() === 0 ? "autofix-thread-toggle" : undefined} on:click={() => { if (i() !== 0) return; const next = !folded(); collapse.set(props.t.id, next); setFolded(next); }}>
+              <Show when={i() === 0}><span class="af-rc-chev">{folded() ? "\u25B8" : "\u25BE"}</span></Show>
+              <Avatar url={n.avatarUrl} initials={who.initials} />
+              <span class="af-rc-name">{who.name}</span>
+              <Show when={who.user}><span class="af-rc-user">{who.user}</span></Show>
+              <Show when={i() === 0 && lineRange(props.t.line, props.t.endLine)}><span class="af-rc-lines" title={props.t.file}>{lineRange(props.t.line, props.t.endLine)}</span></Show>
+              <Show when={i() === 0 && props.t.resolved}><span class="af-rc-badge">Resolved</span></Show>
+              <span class="af-rc-sp" />
+              <button type="button" class="af-rc-open" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={(e: MouseEvent) => { e.stopPropagation(); props.open(n.url); }}><ExtIcon /></button>
+            </div>
+            <div class="af-rc-body">{n.body}</div>
+          </div>
+        );
+      }}</For>
+    </div>
   );
 }
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
@@ -82,13 +277,16 @@ function Status(props: { look: { color: string; hollow: boolean; breathing: bool
   );
 }
 
-export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined }) {
+/** Threads already put into the review window (per merge request, thread and number of notes): a comment the user deleted there does not come back by clicking again. */
+const sent = new Set<string>();
+
+export function MrCard(props: { ctx: any; sessionID: string | undefined; directory: string | undefined; screen?: any; session?: () => any }) {
   const { ctx } = props;
   const [sum, setSum] = createSignal<Summary | undefined>();
   const [pop, setPop] = createSignal<Pop | undefined>();
   const [err, setErr] = createSignal<string | undefined>();
   let panel!: HTMLDivElement;
-  const call = <K extends "summary" | "setEnabled" | "addMr" | "removeMr">(name: K, input: any): Promise<Summary> => {
+  const call = <K extends "summary" | "setEnabled" | "addMr" | "removeMr" | "threads">(name: K, input: any): Promise<any> => {
     const rpc = ctx.client.rpc(AutofixRpc);
     return rpc[name](input, props.directory ? { location: { directory: props.directory } } : undefined);
   };
@@ -101,7 +299,8 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   document.addEventListener("click", close); document.addEventListener("keydown", esc);
   onCleanup(() => { clearInterval(poll); try { stop?.(); } catch { /* ignore */ } document.removeEventListener("click", close); document.removeEventListener("keydown", esc); });
 
-  const toggle = async () => { const s = sum(); if (!s || !props.sessionID) return; setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !s.enabled })); };
+  /** Switch autofix for one merge request (the others keep their state). */
+  const toggle = async (e: { mr: { enabled?: boolean } & any }) => { const s = sum(); if (!s || !props.sessionID) return; const on = mrEnabled(e as any, s); setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !on, ref: mrRef(e.mr) })); };
   const open = (url: string) => { ctx.system.openExternal(url); close(); };
   /** A popup placed at a point of the panel (kept inside its width), or under the element that was clicked. */
   const at = (kind: Pop["kind"], mr: string, x: number, y: number, width: number): Pop => {
@@ -116,6 +315,45 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
     const n = (e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr") || mrRef(list[0]!.mr);
     setPop(at("menu", n, e.clientX, e.clientY, 190));
   };
+  // Clicking the comment count puts the merge request's line comments into the desktop's changes/review window (the session's line comments, where each shows on its file with "Add to prompt") and opens it; the comments are also listed in the panel, where each has a button to open it on GitLab.
+  const toReview = (mr: string, threads: ReviewThread[]) => {
+    try {
+      const comments = props.screen?.comment; const session = props.session?.();
+      if (!comments) return;
+      let first: string | undefined;
+      for (const t of onLines(threads)) {
+        first ??= t.file;
+        const key = `${props.sessionID}|${mr}|${t.id}|${t.notes.length}`;
+        const text = hostComment(t); const start = t.line!; const end = t.endLine ?? start;
+        if (sent.has(key)) { const again = comments.list(t.file).find((c: any) => c.comment === text && c.selection?.start === start); if (again?.id) threadOf.set(String(again.id), t); continue; }
+        sent.add(key);
+        const made = comments.list(t.file).find((c: any) => c.comment === text && c.selection?.start === start) ?? comments.add({ file: t.file, selection: { start, end, side: "additions" }, comment: text });
+        if (made?.id) threadOf.set(String(made.id), t);
+      }
+      try { ctx.commands?.run?.("review.open"); } catch { /* not a command of this desktop */ }
+      const live = ctx.use?.((reviewHost as any).Changes)?.();
+      if (live?.status === "active" && session) { if (first) live.value.focus(session, first); else live.value.open(session); }
+    } catch { /* the list in the panel is the fallback */ }
+  };
+
+  const [review, setReview] = createSignal<{ mr: string; threads: ReviewThread[] } | undefined>();
+  const [reviewErr, setReviewErr] = createSignal<string | undefined>();
+  /** Read the threads of a merge request into the list and the review window (resolved ones too: they show folded). */
+  const loadComments = async (mr: string, toWindow: boolean) => {
+    const id = props.sessionID; if (!id) return;
+    try {
+      const r = await call("threads", { sessionID: id, ref: mr });
+      const all: ReviewThread[] = r.threads ?? []; setReviewErr(undefined); setReview({ mr, threads: all });
+      if (toWindow) toReview(mr, all);
+      else { for (const [cid, old] of threadOf) { const fresh = all.find((x) => x.id === old.id); if (fresh) threadOf.set(cid, fresh); } redecorate?.(); } // cards already in the review window follow the thread
+    } catch (e: any) { setReviewErr(String(e?.message ?? e?.type ?? e)); setReview({ mr, threads: [] }); }
+  };
+  const showComments = async (mr: string) => {
+    if (review()?.mr === mr) { setReview(undefined); return; }
+    await loadComments(mr, true);
+  };
+  // While the list is open it follows the merge request: a thread that gets resolved folds by itself.
+  createEffect(on(sum, () => { const r = untrack(review); if (r) void loadComments(r.mr, false); }, { defer: true }));
   const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
   // Merge requests of this project or of another one (group/project!number, a number or an address) are added here; the agent adds its own through its tool.
   const [adding, setAdding] = createSignal(false);
@@ -138,8 +376,11 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
               <div style={{ "min-width": "0" }}>
                 <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }} on:auxclick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open(mr().url); }}>{mr().title}</a>
                 <div class="af-meta">
-                  <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
-                  <span title={mr().project ? `Project ${mr().project}` : undefined}>{mrShortId(mr())}</span>
+                  <For each={metaParts(mr())}>{(part) => (
+                    <Show when={part.kind === "comments"} fallback={<span style={{ color: part.kind === "additions" ? COLORS.green : part.kind === "deletions" ? COLORS.red : undefined }} title={part.kind === "id" && mr().project ? `Project ${mr().project}` : undefined}>{part.text}</span>}>
+                      <button type="button" class="af-cm" disabled={!commentsButton(mr()).enabled} aria-label="Show comments" title={commentsButton(mr()).title} data-testid="autofix-comments" on:click={(e: MouseEvent) => { e.stopPropagation(); if (commentsButton(mr()).enabled) void showComments(mrRef(mr())); }}><CommentIcon />{part.text}</button>
+                    </Show>
+                  )}</For>
                 </div>
               </div>
               <div class="af-col mid">
@@ -158,12 +399,20 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
         </Show>
         <Show when={addErr()}><div class="af-err" data-testid="autofix-add-error">{addErr()}</div></Show>
       </div>
+      <Show when={review()}>
+        <div class="af-review" data-testid="autofix-review" on:click={(e: MouseEvent) => e.stopPropagation()}>
+          <div class="af-rhead"><span>Comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
+          <Show when={reviewErr()}><div class="af-err">{reviewErr()}</div></Show>
+          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No comments.</div></Show>
+          <For each={review()!.threads}>{(t) => <ThreadCard t={t} open={open} />}</For>
+        </div>
+      </Show>
       <Show when={pop()?.kind === "menu" && current()}>
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
           <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(current()!.mr.url); close(); }}>Copy Link</button>
-          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
-            <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
+          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} on:click={() => void toggle(current()!)}>
+            <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
           </button>
           <Show when={current()!.mr.added}><button type="button" class="af-item" role="menuitem" data-testid="autofix-remove" on:click={() => void remove(current()!)}>Stop watching</button></Show>
         </div>
@@ -208,7 +457,8 @@ export function DefaultRow(props: { ctx: any }) {
 
 export default Plugin.define({
   setup(ctx: any) {
-    ctx.add(Style, CSS);
+    ctx.add(Style, CSS + REVIEW_CSS);
+    try { const undo = installReviewStyle((url) => ctx.system.openExternal(url)); onCleanup(undo); } catch { /* no document to style */ }
     // The settings panel: a section on the General page. Hosts without SettingsPage (older desktop) just do not get it; the toggle is also `/autofix default on|off`.
     try {
       const SettingsPage = (host as any).SettingsPage;
@@ -222,7 +472,7 @@ export default Plugin.define({
     ctx.add(Panel, {
       id: "mr", region: "side", width: "narrow",
       list: () => [tab],
-      render: (p: any) => <MrCard ctx={ctx} sessionID={p.session.id} directory={p.session.directory} />,
+      render: (p: any) => <MrCard ctx={ctx} sessionID={p.session.id} directory={p.session.directory} screen={p.screen} session={() => p.session} />,
     });
   },
 });

@@ -52,3 +52,57 @@ describe("checks panel content", () => {
     expect(entriesOf({ enabled: false, status: "off", ci: "passed", ciLabel: "x", mr, mrs: [{ mr, ci: "failed", ciLabel: "y" }, { mr: { ...mr, number: 2 }, ci: "passed", ciLabel: "z" }] })).toHaveLength(2);
   });
 });
+
+import { lineRange, metaParts } from "../../src/ui/model";
+describe("comments in the meta line", () => {
+  const mr = { number: 29, title: "t", url: "u", state: "open" as const, additions: 370, deletions: 47, comments: 1 };
+  test("order is id, additions, deletions, comments; zero comments hides the part", () => {
+    expect(metaParts(mr).map((p) => p.text)).toEqual(["#29", "+370", "-47", "1"]);
+    expect(metaParts({ ...mr, comments: 0 }).map((p) => p.kind)).toEqual(["id", "additions", "deletions"]);
+    expect(metaParts({ ...mr, additions: undefined, deletions: undefined, comments: undefined }).map((p) => p.kind)).toEqual(["id"]);
+  });
+  test("line ranges", () => { expect([lineRange(4, 8), lineRange(4), lineRange(4, 4), lineRange()]).toEqual(["Lines 4–8", "Line 4", "Line 4", ""]); });
+});
+
+import { hostComment, onLines } from "../../src/ui/model";
+describe("review window comments", () => {
+  const t = { id: "T1", resolved: false, file: "src/a.ts", line: 4, endLine: 8, notes: [{ id: 1, author: "x", body: "test", updatedAt: "", url: "http://g/mr#note_1" }, { id: 2, author: "y", body: "ok", updatedAt: "", url: "http://g/mr#note_2" }] };
+  test("text and which threads qualify", () => {
+    expect(hostComment(t)).toBe("@x: test\n\n@y: ok");
+    expect(onLines([t, { ...t, id: "T2", file: undefined }, { ...t, id: "T3", line: undefined }]).map((x) => x.id)).toEqual(["T1"]);
+  });
+});
+
+import { unresolved } from "../../src/ui/model";
+test("unresolved keeps open resolvable threads only", () => {
+  const t = (id: string, resolvable: boolean, resolved: boolean) => ({ id, resolvable, resolved, notes: [] });
+  expect(unresolved([t("a", true, false), t("b", true, true), t("c", false, false)]).map((x) => x.id)).toEqual(["a"]);
+});
+
+import { authorLabel } from "../../src/ui/model";
+test("author label", () => {
+  expect(authorLabel({ author: "xenon", name: "Xenon Is Awesome" })).toEqual({ name: "Xenon Is Awesome", user: "@xenon", initials: "XI" });
+  expect(authorLabel({ author: "xenon" })).toEqual({ name: "xenon", initials: "X", user: undefined });
+  expect(authorLabel({ author: "", name: "" }).initials).toBe("?");
+});
+
+import { createCollapse } from "../../src/ui/model";
+describe("createCollapse", () => {
+  test("resolved threads start folded, open ones unfolded; a thread resolved meanwhile folds once; the user's choice sticks", () => {
+    const c = createCollapse();
+    expect(c.isCollapsed({ id: "a", resolved: true })).toBe(true);
+    expect(c.isCollapsed({ id: "b", resolved: false })).toBe(false);
+    c.set("a", false); expect(c.isCollapsed({ id: "a", resolved: true })).toBe(false); // opened by the user: stays open
+    expect(c.isCollapsed({ id: "b", resolved: true })).toBe(true); // b was open when last seen and is resolved now
+    c.set("b", false); expect(c.isCollapsed({ id: "b", resolved: true })).toBe(false); // opened again: no second auto-fold
+    c.set("b", true); expect(c.isCollapsed({ id: "b", resolved: false })).toBe(true); // folded by the user, still folded when reopened upstream
+  });
+});
+
+import { commentsButton } from "../../src/ui/model";
+test("the comments button is off for a merge request of another project", () => {
+  const mr = { number: 7, title: "t", url: "u", state: "open" as const, comments: 2 };
+  expect(commentsButton(mr)).toEqual({ enabled: true, title: "Show comments" });
+  const other = commentsButton({ ...mr, project: "grp/other" });
+  expect(other.enabled).toBe(false); expect(other.title).toContain("grp/other");
+});
