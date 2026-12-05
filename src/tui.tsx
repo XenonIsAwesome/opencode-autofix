@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrName, mrRef, mrShortId } from "./ui/model";
+import { ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrIcon, mrName, mrRef } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -115,8 +115,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
         <box flexDirection="column" flexGrow={1}>
           <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" attributes={UNDERLINE} content={e.mr.title} onMouseUp={() => openUrl(e.mr.url)} />
           <box flexDirection="row" gap={1}>
-            <Show when={e.mr.additions !== undefined}><text fg={COLORS.green} content={fmtDelta(e.mr.additions, "+")} /><text fg={COLORS.red} content={fmtDelta(e.mr.deletions, "-")} /></Show>
-            <text fg={COLORS.gray} content={mrShortId(e.mr)} />
+            <For each={metaParts(e.mr)}>{(p) => <text fg={p.kind === "additions" ? COLORS.green : p.kind === "deletions" ? COLORS.red : COLORS.gray} content={p.kind === "comments" ? `✉ ${p.text}` : p.text} />}</For>
             <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
           </box>
         </box>

@@ -574,7 +574,7 @@ export class Controller {
   private entry(u: Sess): MrEntry | undefined {
     const cr = u.cr; if (!cr) return undefined;
     const root = this.root(u);
-    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions, comments: cr.commentCount }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
   }
   private summarize(s: Sess): Summary {
     const own = this.entry(s);
@@ -610,6 +610,13 @@ export class Controller {
     const [pipes, threads] = await Promise.all([p.listPipelines(cr.repo, cr.number), p.listThreads(cr.repo, cr.number)]);
     const others = this.units(root).filter((x) => x.cr && x !== s).map((x) => ({ mr: this.refOf(root, x), title: x.cr!.title, url: x.cr!.url, state: x.cr!.state }));
     return { mr: { number: cr.number, project: cr.repo.path, title: cr.title, url: cr.url, state: cr.state, head: cr.headSha, conflicts: cr.hasConflicts }, pipelines: pipes.slice(0, 5), unresolvedThreads: threads.filter((t) => t.resolvable && !t.resolved).map((t) => ({ id: t.id, file: t.file, line: t.line, last: t.notes[t.notes.length - 1]?.body.slice(0, 300) })), ...(others.length ? { otherMergeRequests: others } : {}) };
+  }
+  /** The comment threads of one merge request of the session, for the UI's review view (a display call: it works with autofix off). */
+  async threads(id: string, mr?: number | string) {
+    const root = this.sess(id);
+    const s = mr === undefined ? root : this.find(root, mr);
+    if (!s?.cr || !s.res) throw new Error("no such merge request in this session.");
+    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
   }
   async jobLog(id: string, jobId: number, lines: number, mr?: number | string) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
   async reply(id: string, threadId: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }

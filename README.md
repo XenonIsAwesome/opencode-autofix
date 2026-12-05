@@ -36,7 +36,7 @@ A "Merge request" section shows the MR of the current branch: state icon (open g
 
 ## What the agent can do
 
-Only through the plugin's own tools: `autofix_mr_status`, `autofix_job_log`, `autofix_reply`, `autofix_resolve_thread`, `autofix_comment` (each takes an optional `mr` for a merge request added to the session: its number, or `group/project!number` when it is in another project), and `autofix_add_mr` / `autofix_remove_mr` to watch other merge requests in the same conversation. Every comment it writes carries a hidden marker so the plugin never reacts to its own words.
+Only through the plugin's own tools: `autofix_mr_status`, `autofix_job_log`, `autofix_reply`, `autofix_resolve_thread`, `autofix_comment` (each takes an optional `mr` for a merge request added to the session: its number, or `group/project!number` when it is in another project), `autofix_enable` (turns autofix on when the user asks), and `autofix_add_mr` / `autofix_remove_mr` to watch other merge requests in the same conversation. Every comment it writes carries a hidden marker so the plugin never reacts to its own words.
 
 ## More
 

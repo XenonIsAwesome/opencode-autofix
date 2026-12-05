@@ -52,3 +52,14 @@ describe("checks panel content", () => {
     expect(entriesOf({ enabled: false, status: "off", ci: "passed", ciLabel: "x", mr, mrs: [{ mr, ci: "failed", ciLabel: "y" }, { mr: { ...mr, number: 2 }, ci: "passed", ciLabel: "z" }] })).toHaveLength(2);
   });
 });
+
+import { lineRange, metaParts } from "../../src/ui/model";
+describe("comments in the meta line", () => {
+  const mr = { number: 29, title: "t", url: "u", state: "open" as const, additions: 370, deletions: 47, comments: 1 };
+  test("order is id, additions, deletions, comments; zero comments hides the part", () => {
+    expect(metaParts(mr).map((p) => p.text)).toEqual(["#29", "+370", "-47", "1"]);
+    expect(metaParts({ ...mr, comments: 0 }).map((p) => p.kind)).toEqual(["id", "additions", "deletions"]);
+    expect(metaParts({ ...mr, additions: undefined, deletions: undefined, comments: undefined }).map((p) => p.kind)).toEqual(["id"]);
+  });
+  test("line ranges", () => { expect([lineRange(4, 8), lineRange(4), lineRange(4, 4), lineRange()]).toEqual(["Lines 4–8", "Line 4", "Line 4", ""]); });
+});

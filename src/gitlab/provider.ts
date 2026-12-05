@@ -81,7 +81,7 @@ export class GitLabProvider implements ForgeProvider {
   private mapMr(repo: RepoRef, m: any): ChangeRequest {
     const state = m.state === "merged" ? "merged" : m.state === "closed" ? "closed" : "open";
     const conflicts = m.detailed_merge_status ? m.detailed_merge_status === "conflict" : m.has_conflicts ?? m.merge_status === "cannot_be_merged";
-    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), approved: false, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
+    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), approved: false, commentCount: typeof m.user_notes_count === "number" ? m.user_notes_count : undefined, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
   }
 
   async listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]> {
@@ -131,7 +131,7 @@ export class GitLabProvider implements ForgeProvider {
       const first = notes[0];
       out.push({
         id: d.id, resolvable: !!first.resolvable, resolved: first.resolvable ? notes.every((n) => !n.resolvable || n.resolved) : false,
-        file: first.position?.new_path ?? first.position?.old_path, line: first.position?.new_line ?? first.position?.old_line ?? undefined,
+        file: first.position?.new_path ?? first.position?.old_path, line: first.position?.line_range?.start?.new_line ?? first.position?.new_line ?? first.position?.old_line ?? undefined, endLine: first.position?.line_range?.end?.new_line ?? first.position?.line_range?.end?.old_line ?? undefined,
         notes: notes.map((n) => ({ id: n.id, author: n.author?.username ?? "", body: this.http.redactText(String(n.body ?? "")), updatedAt: n.updated_at, isSelf: n.author?.username === me })),
       });
     }

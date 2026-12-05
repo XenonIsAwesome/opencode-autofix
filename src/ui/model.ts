@@ -40,6 +40,18 @@ export const mrName = (m: MrView) => (m.project ? `${projectName(m.project)}!${m
 /** The id shown under the title: `#7`, or `project #7` for a merge request of another project. */
 export const mrShortId = (m: MrView) => (m.project ? `${projectName(m.project)} #${m.number}` : `#${m.number}`);
 
+/** "Lines 4–8", "Line 4" or nothing (a comment that is not on a line of the diff). */
+export const lineRange = (line?: number, endLine?: number) => (line === undefined ? "" : endLine !== undefined && endLine !== line ? `Lines ${line}–${endLine}` : `Line ${line}`);
+/** The parts of the line under a merge request's title, in order: id, additions, deletions, comments (a part without data is left out). */
+export function metaParts(m: MrView): { kind: "id" | "additions" | "deletions" | "comments"; text: string }[] {
+  const out: { kind: "id" | "additions" | "deletions" | "comments"; text: string }[] = [{ kind: "id", text: mrShortId(m) }];
+  if (m.additions !== undefined) out.push({ kind: "additions", text: fmtDelta(m.additions, "+") }, { kind: "deletions", text: fmtDelta(m.deletions, "-") });
+  if (m.comments !== undefined && m.comments > 0) out.push({ kind: "comments", text: String(m.comments) });
+  return out;
+}
+export interface ReviewNote { id: number; author: string; body: string; updatedAt: string; url: string }
+export interface ReviewThread { id: string; resolved: boolean; file?: string; line?: number; endLine?: number; notes: ReviewNote[] }
+
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);
 
 /** What the section says when there is no merge request to show. */

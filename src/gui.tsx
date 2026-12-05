@@ -6,7 +6,8 @@ import { Panel, Plugin, Style } from "@opencode/plugin/gui";
 import * as host from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, fmtDelta, mrIcon, mrRef, mrShortId } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, lineRange, metaParts, mrIcon, mrRef } from "./ui/model";
+import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
 export const CSS = `
@@ -48,6 +49,17 @@ export const CSS = `
 .af-addbtn:hover{color:var(--text-strong,inherit);text-decoration:underline}
 .af-input{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.4);background:transparent;color:inherit;font:inherit}
 .af-err{margin-top:4px;color:#f85149;font-size:12px}
+.af-meta .af-cm{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;border-radius:4px;padding:0 3px}
+.af-meta .af-cm:hover{background:rgba(127,127,127,.18);color:var(--text-strong,inherit)}
+.af-review{padding:8px 12px;border-top:1px solid rgba(127,127,127,.25)}
+.af-rhead{display:flex;align-items:center;justify-content:space-between;color:var(--text-weak,#8b949e);padding:2px 0 6px}
+.af-thread{border:1px solid rgba(127,127,127,.35);border-radius:10px;margin-bottom:8px;overflow:hidden;font-size:13px}
+.af-note{padding:8px 10px}
+.af-note+.af-note{border-top:1px solid rgba(127,127,127,.2)}
+.af-nhead{display:flex;align-items:center;gap:8px;color:var(--text-weak,#8b949e)}
+.af-nhead .who{color:var(--text-strong,inherit);font-weight:600}
+.af-nhead .sp{flex:1}
+.af-nbody{margin-top:6px;white-space:pre-wrap;word-break:break-word}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
 
@@ -66,6 +78,7 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
     </Show>
   );
 }
+const CommentIcon = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 3v-3H3.5a1 1 0 0 1-1-1z" /></svg>;
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
 type Pop = { kind: "menu" | "ci"; mr: string; x: number; y: number };
@@ -88,7 +101,7 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   const [pop, setPop] = createSignal<Pop | undefined>();
   const [err, setErr] = createSignal<string | undefined>();
   let panel!: HTMLDivElement;
-  const call = <K extends "summary" | "setEnabled" | "addMr" | "removeMr">(name: K, input: any): Promise<Summary> => {
+  const call = <K extends "summary" | "setEnabled" | "addMr" | "removeMr" | "threads">(name: K, input: any): Promise<any> => {
     const rpc = ctx.client.rpc(AutofixRpc);
     return rpc[name](input, props.directory ? { location: { directory: props.directory } } : undefined);
   };
@@ -116,6 +129,18 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
     const n = (e.target as HTMLElement | null)?.closest?.("[data-mr]")?.getAttribute("data-mr") || mrRef(list[0]!.mr);
     setPop(at("menu", n, e.clientX, e.clientY, 190));
   };
+  // Clicking the comment count opens the host's changes/review window when this desktop has one (probed, since its API is not public); the comments are always listed in the panel as well.
+  const [review, setReview] = createSignal<{ mr: string; threads: ReviewThread[] } | undefined>();
+  const [reviewErr, setReviewErr] = createSignal<string | undefined>();
+  const showComments = async (mr: string) => {
+    const id = props.sessionID; if (!id) return;
+    if (review()?.mr === mr) { setReview(undefined); return; }
+    try {
+      const r = await call("threads", { sessionID: id, ref: mr });
+      setReviewErr(undefined); setReview({ mr, threads: r.threads ?? [] });
+      for (const open of [ctx.review?.open, ctx.ui?.review?.open, ctx.panel?.open]) if (typeof open === "function") { try { void open.call(undefined, { sessionID: id, tab: "review" }); } catch { /* the panel list below is the fallback */ } break; }
+    } catch (e: any) { setReviewErr(String(e?.message ?? e?.type ?? e)); setReview({ mr, threads: [] }); }
+  };
   const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
   // Merge requests of this project or of another one (group/project!number, a number or an address) are added here; the agent adds its own through its tool.
   const [adding, setAdding] = createSignal(false);
@@ -138,8 +163,11 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
               <div style={{ "min-width": "0" }}>
                 <a class="af-title" href={mr().url} title={mr().title} data-testid="autofix-title" on:click={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open(mr().url); }} on:auxclick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open(mr().url); }}>{mr().title}</a>
                 <div class="af-meta">
-                  <Show when={mr().additions !== undefined}><span style={{ color: COLORS.green }}>{fmtDelta(mr().additions, "+")}</span><span style={{ color: COLORS.red }}>{fmtDelta(mr().deletions, "-")}</span></Show>
-                  <span title={mr().project ? `Project ${mr().project}` : undefined}>{mrShortId(mr())}</span>
+                  <For each={metaParts(mr())}>{(part) => (
+                    <Show when={part.kind === "comments"} fallback={<span style={{ color: part.kind === "additions" ? COLORS.green : part.kind === "deletions" ? COLORS.red : undefined }} title={part.kind === "id" && mr().project ? `Project ${mr().project}` : undefined}>{part.text}</span>}>
+                      <button type="button" class="af-cm" aria-label="Show comments" title="Show comments" data-testid="autofix-comments" on:click={(e: MouseEvent) => { e.stopPropagation(); void showComments(mrRef(mr())); }}><CommentIcon />{part.text}</button>
+                    </Show>
+                  )}</For>
                 </div>
               </div>
               <div class="af-col mid">
@@ -158,6 +186,29 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
         </Show>
         <Show when={addErr()}><div class="af-err" data-testid="autofix-add-error">{addErr()}</div></Show>
       </div>
+      <Show when={review()}>
+        <div class="af-review" data-testid="autofix-review" on:click={(e: MouseEvent) => e.stopPropagation()}>
+          <div class="af-rhead"><span>Comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
+          <Show when={reviewErr()}><div class="af-err">{reviewErr()}</div></Show>
+          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No comments.</div></Show>
+          <For each={review()!.threads}>{(t) => (
+            <div class="af-thread" data-testid="autofix-thread">
+              <For each={t.notes}>{(n, i) => (
+                <div class="af-note">
+                  <div class="af-nhead">
+                    <span class="who">@{n.author}</span>
+                    <Show when={i() === 0 && t.file}><span title={t.file}>{lineRange(t.line, t.endLine) || t.file}</span></Show>
+                    <Show when={i() === 0 && t.resolved}><span>resolved</span></Show>
+                    <span class="sp" />
+                    <button type="button" class="af-iconbtn" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={() => open(n.url)}><ExtIcon /></button>
+                  </div>
+                  <div class="af-nbody">{n.body}</div>
+                </div>
+              )}</For>
+            </div>
+          )}</For>
+        </div>
+      </Show>
       <Show when={pop()?.kind === "menu" && current()}>
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>

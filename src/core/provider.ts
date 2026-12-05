@@ -15,12 +15,14 @@ export interface ChangeRequest {
   /** The pipeline the forge reports as the change request's current pipeline (GitLab: head_pipeline), when it says so. */
   headPipelineId?: number;
   hasConflicts: boolean; approved: boolean;
+  /** Number of comments (notes written by people, not system notes) on the change request, when the forge reports it (GitLab: user_notes_count). */
+  commentCount?: number;
 }
 export interface Pipeline { id: number; sha: string; /** git ref the pipeline ran on (GitLab: refs/merge-requests/N/merge for merged-results pipelines) */ ref?: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
 export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
 export interface DiffStats { additions: number; deletions: number }
 export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }
-export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; diffHunk?: string; notes: ThreadNote[] }
+export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; /** last line of a multi-line comment */ endLine?: number; diffHunk?: string; notes: ThreadNote[] }
 
 export interface ForgeProvider {
   readonly capabilities: ProviderCapabilities;
