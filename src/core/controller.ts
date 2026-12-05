@@ -119,9 +119,9 @@ export class Controller {
     const res = await this.d.resolve(s.dir);
     if (!res.ok || s.extrasRestored) return; // not reachable now: the next call tries again
     s.extrasRestored = true;
+    s.unrestored = [...(this.d.persist.getExtras?.(s.id) ?? saved)]; // read again: a session-wide switch may have updated the list while the forge was asked
     // The branch's own MR first: for a fork it lives in the upstream project, which is then a project an added MR may be in.
     if (!s.cr) await this.detect(s);
-    s.unrestored = [...saved];
     await this.retryUnrestored(s, res);
   }
   /**
@@ -174,6 +174,15 @@ export class Controller {
    * `restore` has not read back yet (the tools start it in the background, so a switch can come first).
    */
   private saveStates(root: Sess) { if (root.extras.length) this.saveExtras(root); }
+  /**
+   * A session-wide switch also applies to the saved merge requests that are not live yet (restore reads them back in the background): those still waiting for a retry,
+   * or, when nothing has been read back, the saved list itself. Without it they would come back in the state they had before the switch.
+   */
+  private switchSaved(root: Sess, on: boolean) {
+    if (root.extrasRestored) { if (root.unrestored?.length) { for (const u of root.unrestored) u.on = on; this.saveExtras(root); } return; }
+    const saved = this.d.persist.getExtras?.(root.id) ?? [];
+    if (saved.length) this.d.persist.setExtras?.(root.id, saved.map((e) => ({ ...e, on })));
+  }
   dirOf(id: string): string { return this.sess(id).dir; }
   private newSess(id: string, dir: string): Sess {
     return { id, dir, enabled: false, status: "off", queue: new EventQueue(), counter: new AttemptCounter(this.d.maxAttempts), idle: true, working: false, ticks: 0, errors: 0, lastEventAt: 0, abort: new AbortController(), polling: false, extras: [] };
@@ -203,7 +212,7 @@ export class Controller {
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
     void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
     // The added MRs start in parallel and do not hold the branch's own MR back: a slow or failing forge must not delay enabling the session.
-    if (opt.extras !== false && opt.ref === undefined) for (const x of s.extras) void this.startUnit(x, true);
+    if (opt.extras !== false && opt.ref === undefined) { for (const x of s.extras) void this.startUnit(x, true); this.switchSaved(s, true); }
     this.saveStates(s);
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
@@ -235,7 +244,7 @@ export class Controller {
     }
     if (o.extras === false) this.stopOne(s); else this.stop(s);
     s.enabled = false; s.status = "off";
-    if (o.extras !== false) for (const x of s.extras) { x.enabled = false; x.status = "off"; }
+    if (o.extras !== false) { for (const x of s.extras) { x.enabled = false; x.status = "off"; } this.switchSaved(s, false); }
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, false);
     this.d.host.notify(id, "info", why ?? (o.extras === false ? `Autofix off for MR !${s.cr?.number ?? "?"}.` : "Autofix off."));
     this.saveStates(s);
@@ -352,6 +361,11 @@ export class Controller {
       repo = found.repo; number = found.number; byAddress = true;
     }
     const unit = await this.addUnit(root, res, repo, number, false, by, undefined, byAddress && anyByAddress);
+    // The widening must be visible: the agent reached a project that is neither the session's own, a fork's upstream nor allowed in the config, by an address it was given.
+    if (by === "agent" && byAddress && !this.local(root, repo.path) && !this.d.allowProject?.(repo.path)) {
+      const msg = `The agent started watching MR ${repo.path}!${number} (${unit.cr?.title ?? ""}) by its web address. That project is not this session's, a fork's upstream or in watch.allowedProjects, so its events and comments now reach the agent. Remove it with /autofix remove ${repo.path}!${number}${anyByAddress ? ", or set watch.agentAddressAnyProject to false to stop the agent from doing this" : ""}.`;
+      this.d.host.log("warn", msg); this.d.host.notify(root.id, "warning", msg);
+    }
     this.saveExtras(root);
     this.emit(root);
     return { number, ref: this.refOf(root, unit)!, project: repo.path, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };

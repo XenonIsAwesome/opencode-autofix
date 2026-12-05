@@ -649,6 +649,29 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       down = false; await c2.c.enable("s1"); await new Promise((r) => setTimeout(r, 30)); // enable() retries the saved ones in the background
       expect(state(c2.c)).toEqual({ "56": true, "99": true });
     });
+    test("a session-wide switch also applies to saved merge requests that have not been read back", async () => {
+      const toggles: any = { "s1|fix": true }; let saved: any = { s1: [{ path: "g/p", number: 99, by: "agent", on: true }] };
+      const mkc = () => { const x = two(); (x.c as any).d.persist = { ...(x.c as any).d.persist, getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any) => { saved[s] = e; }, getToggle: (s: string, b: string) => !!toggles[`${s}|${b}`], hasToggle: (s: string, b: string) => `${s}|${b}` in toggles, setToggle: (s: string, b: string, on: boolean) => { toggles[`${s}|${b}`] = on; } }; return x; };
+      const state = (c: any) => Object.fromEntries(c.view("s1").mrs!.map((e: any) => [e.mr.ref, e.mr.enabled]));
+      // off, before anything was read back: the saved entry comes back off, whatever it was saved as
+      const a = mkc(); a.c.attach("s1", "/x"); a.c.disable("s1");
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent", on: false }]);
+      toggles["s1|fix"] = true; await a.c.restore("s1");
+      expect(state(a.c)).toEqual({ "56": true, "99": false });
+      // on, before anything was read back
+      saved = { s1: [{ path: "g/p", number: 99, by: "agent", on: false }] };
+      const b = mkc(); b.c.attach("s1", "/x"); await b.c.enable("s1"); await b.c.restore("s1");
+      expect(state(b.c)).toEqual({ "56": true, "99": true });
+      // off while a saved entry is still waiting for a retry (the forge failed for it at first)
+      saved = { s1: [{ path: "g/p", number: 99, by: "agent", on: true }] };
+      const d = mkc(); const get = (d.w.provider as any).getChangeRequest; let down = true;
+      (d.w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && down) throw new Error("502"); return get(r, n); };
+      d.c.attach("s1", "/x"); await d.c.restore("s1"); expect((d.c as any).s.get("s1").unrestored).toHaveLength(1);
+      await new Promise((r) => setTimeout(r, 30)); // the retry that restore() started in the background has failed and finished
+      d.c.disable("s1"); expect(saved.s1[0].on).toBe(false);
+      down = false; await (d.c as any).retryUnrestored((d.c as any).s.get("s1"));
+      expect(state(d.c)).toEqual({ "56": false, "99": false });
+    });
     test("switching a merge request to the state it is already in does nothing", async () => {
       const { c, notes } = two();
       c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
@@ -719,6 +742,22 @@ describe("merge requests of other projects", () => {
     p.postComment = async (r: any, n: number, b: string) => { w.posted.push(`${r.path}!${n}:${b}`); };
     return { w, ...make(w, over) };
   }
+  test("the agent adding a project outside the session's, its upstream and the allowed ones by address is announced", async () => {
+    const { c, notes } = cross();
+    c.attach("s1", "/x"); await c.enable("s1");
+    await c.track("s1", "http://x/x/other/-/merge_requests/7");
+    const warn = notes.filter((n) => n.startsWith("warning:") && n.includes("started watching"));
+    expect(warn).toHaveLength(1);
+    expect(warn[0]).toContain("x/other!7"); expect(warn[0]).toContain("watch.agentAddressAnyProject"); expect(warn[0]).toContain("/autofix remove x/other!7");
+  });
+  test("no announcement when the user adds it, when the config allows the project, or when it is the session's own", async () => {
+    const a = cross(); a.c.attach("s1", "/x"); await a.c.enable("s1");
+    await a.c.track("s1", "http://x/x/other/-/merge_requests/7", "user");
+    expect(a.notes.some((n) => n.includes("started watching"))).toBe(false);
+    const b = cross({ allowProject: (path: string) => path === "x/other" }); b.c.attach("s1", "/x"); await b.c.enable("s1");
+    await b.c.track("s1", "http://x/x/other/-/merge_requests/7");
+    expect(b.notes.some((n) => n.includes("started watching"))).toBe(false);
+  });
   test("watch.agentAddressAnyProject: false limits an address to the same projects as a reference; the user is never limited", async () => {
     const { w, c } = cross({ agentAddressAnyProject: () => false });
     (w.provider as any).parseChangeRequestUrl = (u: string) => { const m = /^http:\/\/x\/(.+?)\/-\/merge_requests\/(\d+)/.exec(u); return m ? { path: m[1], number: Number(m[2]) } : undefined; };
