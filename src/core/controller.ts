@@ -2,7 +2,7 @@
 // delivers one coalesced message, and exposes the agent tools. No opencode or GitLab types here.
 import { HttpError } from "../http";
 import { AttemptCounter, fingerprint } from "./attempts";
-import { buildEvents, withMarker, type Snapshot } from "./detect";
+import { buildEvents, stripMarker, withMarker, type Snapshot } from "./detect";
 import { EventQueue, type AutofixEvent } from "./events";
 import type { ChangeRequest, ForgeProvider, Job, Pipeline, RepoRef } from "./provider";
 import { DEFAULT_POLL, nextDelayMs, type PollConfig } from "./scheduler";
@@ -672,7 +672,7 @@ export class Controller {
     const root = this.sess(id);
     const s = mr === undefined ? root : this.find(root, mr);
     if (!s?.cr || !s.res) throw new Error("no such merge request in this session.");
-    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, resolvable: t.resolvable, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, name: n.name, avatarUrl: n.avatarUrl, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
+    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, resolvable: t.resolvable, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, name: n.name, avatarUrl: n.avatarUrl, body: stripMarker(n.body), updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
   }
   async jobLog(id: string, jobId: number, lines: number, mr?: number | string) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
   async reply(id: string, threadId: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }

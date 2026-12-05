@@ -19,7 +19,8 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrEnabled, mrIcon, mrName, mrRef } from "./ui/model";
+import { authorLabel, ciLook, ciPanel, COLORS, emptyText, entriesOf, lineRange, metaParts, mrEnabled, mrIcon, mrName, mrRef, diffRows, unresolved, wrapText } from "./ui/model";
+import type { ReviewThread } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -135,12 +136,126 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   );
 }
 
+/** The host's diff element of a file, found in the renderer's tree (an opentui diff: it holds the patch and can highlight rows), or undefined when it is not on screen or has another shape. */
+function findDiff(root: any, file: string): any {
+  const walk = (n: any, depth: number): any => {
+    if (!n || depth > 40) return undefined;
+    if (typeof n.highlightLines === "function" && typeof n.diff === "string" && (n.diff.includes(`+++ b/${file}\n`) || n.diff.includes(` b/${file}\n`))) return n;
+    for (const c of n.getChildren?.() ?? []) { const r = walk(c, depth + 1); if (r) return r; }
+    return undefined;
+  };
+  try { return walk(root, 0); } catch { return undefined; }
+}
+
+/** The elements of a diff that keep the colors of its rows (one in a unified view, one per side in a split view). */
+function lineViews(diff: any): any[] {
+  const out: any[] = [];
+  const walk = (n: any, depth: number) => { if (!n || depth > 6) return; if (typeof n.getLineColors === "function" && typeof n.highlightLines === "function" && typeof n.setLineColor === "function") out.push(n); for (const c of n.getChildren?.() ?? []) walk(c, depth + 1); };
+  walk(diff, 0);
+  return out;
+}
+const OPEN_ICON = "\u2197"; // ↗
+
+/**
+ * Comments in the TUI's diff window: a section appended to its `session.panel` (named "diff") that lists the unresolved review threads of the session's merge requests
+ * (the plugin API has no hook into the diff itself, so they are not drawn on the lines). Each shows who wrote it, the file and lines, the start of the text and a ↗ that opens it on GitLab.
+ */
+export function DiffComments(props: { ctx: any; sessionID: string; width?: number }) {
+  const { ctx } = props;
+  const [groups, setGroups] = createSignal<{ name: string; threads: ReviewThread[] }[]>([]);
+  const [open, setOpen] = createSignal(true);
+  const loc = () => ({ location: ctx.location?.directory ? { directory: ctx.location.directory } : undefined });
+  const load = async () => {
+    try {
+      const c = ctx.client.rpc(AutofixRpc);
+      const s: Summary = await c.summary({ sessionID: props.sessionID }, loc());
+      const next: { name: string; threads: ReviewThread[] }[] = [];
+      for (const e of entriesOf(s)) {
+        if (!(e.mr.comments && e.mr.comments > 0)) continue; // the count is of unresolved threads: nothing to fetch when it is zero
+        const r: any = await c.threads({ sessionID: props.sessionID, ref: mrRef(e.mr) }, loc());
+        const threads = unresolved(r?.threads ?? []); if (threads.length) next.push({ name: mrName(e.mr), threads });
+      }
+      setGroups(next);
+    } catch (e) { log("diff comments failed " + String((e as any)?.message ?? e)); }
+  };
+  void load();
+  const poll = setInterval(() => void load(), 20_000);
+  const off = ctx.data?.listen?.((event: any) => { const d = event?.details ?? event; if (d?.type === RPC_EVENT && d.data?.sessionID === props.sessionID) void load(); });
+  onCleanup(() => { clearInterval(poll); try { off?.(); } catch { /* ignore */ } });
+  const total = () => groups().reduce((n, g) => n + g.threads.length, 0);
+  const text = () => hex(ctx.theme?.text, "#cccccc");
+  const wide = () => Math.max(20, (props.width ?? 80) - 4);
+  const SHOWN = 3; const BODY_LINES = 2;
+  // While the pointer is over a comment, the lines it is about are highlighted in the diff (when the diff of its file is on screen). The colors the diff had on those rows are
+  // read first and put back afterwards (clearing a highlight alone would take the diff's own added/removed colors with it).
+  type Saved = { view: any; rows: [number, number]; colors: Map<number, { gutter?: any; content?: any }> };
+  let lit: Saved[] = [];
+  const unlight = () => {
+    for (const x of lit) {
+      try { for (const [row, c] of x.colors) { if (c.gutter === undefined && c.content === undefined) x.view.clearLineColor(row); else x.view.setLineColor(row, c); } } catch { /* the diff is gone */ }
+    }
+    lit = [];
+  };
+  const light = (t: ReviewThread) => {
+    unlight();
+    if (!t.file || t.line === undefined) return;
+    try {
+      const diff = findDiff(ctx.renderer?.root, t.file); if (!diff) return;
+      const rows = diffRows(diff.diff, diff.view === "split" ? "split" : "unified", t.line, t.endLine ?? t.line); if (!rows) return;
+      const color = ctx.themeMode === "light" ? "#bcd4ff" : "#3a4f86";
+      for (const view of lineViews(diff)) {
+        const have = view.getLineColors(); const colors = new Map<number, { gutter?: any; content?: any }>();
+        for (let r = rows[0]; r <= rows[1]; r++) colors.set(r, { gutter: have.gutter.get(r), content: have.content.get(r) });
+        view.highlightLines(rows[0], rows[1], color); lit.push({ view, rows, colors });
+      }
+    } catch (e) { log("highlight failed " + String((e as any)?.message ?? e)); }
+  };
+  onCleanup(unlight);
+  // At most SHOWN threads are drawn in all, so the section cannot take the diff's room.
+  const shown = () => { let left = SHOWN; return groups().map((g) => { const t = g.threads.slice(0, Math.max(0, left)); left -= t.length; return { name: g.name, threads: t }; }).filter((g) => g.threads.length); };
+  return (
+    <Show when={total() > 0}>
+      {/* flexShrink 0 everywhere: the panel is squeezed by its diff, and a shrinking row would lose its text */}
+      <box flexDirection="column" flexShrink={0} paddingLeft={1} paddingRight={1}>
+        <text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={"\u2500".repeat(wide() + 2)} />
+        <text flexShrink={0} fg={text()} onMouseUp={() => setOpen(!open())} wrapMode="none" content={`${open() ? "\u25BE" : "\u25B8"} \u{1F4AC} ${total()} unresolved comment${total() === 1 ? "" : "s"}`} />
+        <Show when={open()}>
+          <For each={shown()}>{(g, gi) => (
+            <box flexDirection="column" flexShrink={0}>
+              <Show when={groups().length > 1}><text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={g.name} /></Show>
+              <For each={g.threads}>{(t, ti) => {
+                const n = t.notes[0]; const who = n ? authorLabel(n) : undefined;
+                return (
+                  // biome-ignore lint/a11y/useKeyWithMouseEvents: a terminal element, there is no focus model to pair the pointer with
+                  <box flexDirection="column" flexShrink={0} marginTop={gi() === 0 && ti() === 0 ? 0 : 1} onMouseOver={() => light(t)} onMouseOut={unlight}>
+                    <box flexDirection="row" flexShrink={0} gap={1}>
+                      <text flexShrink={0} fg={text()} attributes={1} wrapMode="none" content={who?.name ?? ""} />
+                      <Show when={who?.user}><text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={who!.user!} /></Show>
+                      <text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={[t.file, lineRange(t.line, t.endLine)].filter(Boolean).join(" \u00B7 ")} />
+                      <Show when={n?.url}><text flexShrink={0} fg={COLORS.blue} onMouseUp={() => openUrl(n!.url)} content={OPEN_ICON} /></Show>
+                      <Show when={t.notes.length > 1}><text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={`+${t.notes.length - 1} repl${t.notes.length === 2 ? "y" : "ies"}`} /></Show>
+                    </box>
+                    <For each={wrapText(n?.body ?? "", wide(), BODY_LINES)}>{(l) => <text flexShrink={0} fg={text()} wrapMode="none" content={l || " "} />}</For>
+                  </box>
+                );
+              }}</For>
+            </box>
+          )}</For>
+          <Show when={total() > SHOWN}><text flexShrink={0} fg={COLORS.gray} wrapMode="none" content={`+${total() - SHOWN} more, see the merge request panel or GitLab`} /></Show>
+        </Show>
+      </box>
+    </Show>
+  );
+}
+
 export default {
   id: "opencode-autofix-tui",
   setup(ctx: any) {
     log("setup");
     log("slot api " + typeof ctx.ui?.slot + " rpc " + typeof ctx.client?.rpc);
     const unslot = ctx.ui?.slot?.({ append: "sidebar.content", render: (input: { sessionID: string }) => <ErrorBoundary fallback={(e: unknown) => { log("render error " + String((e as any)?.stack ?? e)); return <text>autofix: render error</text>; }}><MrSection ctx={ctx} sessionID={input.sessionID} /></ErrorBoundary> });
+    // The diff window is a panel named "diff": the comments go at its bottom. Hosts without the panel slot just do not get them.
+    const unpanel = ctx.ui?.slot?.({ append: "session.panel", render: (input: any) => <Show when={input.name === "diff"}><ErrorBoundary fallback={(e: unknown) => { log("diff comments render error " + String((e as any)?.stack ?? e)); return <text> </text>; }}><DiffComments ctx={ctx} sessionID={input.sessionID} width={input.width} /></ErrorBoundary></Show> });
     const off = ctx.data?.listen?.((event: any) => {
       try {
         const d = event?.details ?? event;
@@ -157,6 +272,6 @@ export default {
         ctx.ui.toast.show({ title: "autofix", message: first.slice(0, 200), variant: level(n.text), duration: 8000 });
       } catch { /* a toast must never break the TUI */ }
     });
-    return () => { try { off?.(); } catch { /* ignore */ } try { unslot?.(); } catch { /* ignore */ } };
+    return () => { try { off?.(); } catch { /* ignore */ } try { unslot?.(); } catch { /* ignore */ } try { unpanel?.(); } catch { /* ignore */ } };
   },
 };

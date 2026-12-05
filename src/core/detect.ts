@@ -3,6 +3,8 @@ import type { ChangeRequest, Job, Pipeline, Thread } from "./provider";
 import { eventIds, type AutofixEvent } from "./events";
 
 export const MARKER = "<!-- opencode-autofix -->";
+/** The note as a person reads it: without the hidden marker the plugin puts at the end of its own comments. */
+export const stripMarker = (body: string) => body.split(MARKER).join("").trim();
 export const withMarker = (body: string) => (body.includes(MARKER) ? body : `${body.trimEnd()}\n\n${MARKER}`);
 
 export interface Snapshot {

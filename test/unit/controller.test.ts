@@ -227,6 +227,14 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     expect(v.ci).toBe("running-failing");
     expect(delivered).toHaveLength(0);
   });
+  test("threads for the UI come without the plugin's hidden marker", async () => {
+    const w = world(); const note = (n: number, body: string) => ({ id: n, author: "bot", body, updatedAt: "", isSelf: true });
+    w.threads = [{ id: "T1", resolvable: true, resolved: false, notes: [note(1, `Fixed it.\n\n${MARKER}`), note(2, `${MARKER}\nsecond`)] }];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); await (c as any).tick((c as any).s.get("s1"));
+    const t = await c.threads("s1");
+    expect(t[0]!.notes.map((n) => n.body)).toEqual(["Fixed it.", "second"]);
+  });
   test("the comment count is the number of unresolved threads", async () => {
     const w = world(); w.cr.commentCount = 5;
     const note = (n: number) => ({ id: n, author: "a", body: "x", updatedAt: "", isSelf: false });

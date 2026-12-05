@@ -85,3 +85,35 @@ test("author label", () => {
   expect(authorLabel({ author: "xenon" })).toEqual({ name: "xenon", initials: "X", user: undefined });
   expect(authorLabel({ author: "", name: "" }).initials).toBe("?");
 });
+
+import { wrapText } from "../../src/ui/model";
+describe("wrapText", () => {
+  test("wraps on words, keeps line breaks, cuts with an ellipsis", () => {
+    expect(wrapText("one two three four", 9, 5)).toEqual(["one two", "three", "four"]);
+    expect(wrapText("a\n\nb", 20, 5)).toEqual(["a", "", "b"]);
+    expect(wrapText("aaaa bbbb cccc dddd eeee", 9, 2)).toEqual(["aaaa bbbb", "cccc ddd…"]);
+    expect(wrapText("x".repeat(25), 10, 5)).toEqual(["xxxxxxxxxx", "xxxxxxxxxx", "xxxxx"]);
+    expect(wrapText("", 10, 3)).toEqual([]);
+  });
+});
+
+import { diffRows } from "../../src/ui/model";
+describe("diffRows", () => {
+  const patch = ["diff --git a/a.ts b/a.ts", "index 1..2 100644", "--- a/a.ts", "+++ b/a.ts", "@@ -1,4 +1,5 @@", " ctx1", "-old2", "-old3", "+new2", "+new3", "+new4", " ctx5", ""].join("\n");
+  test("unified: removed rows come first, then the added ones", () => {
+    // rows: 0 ctx1 | 1 old2 | 2 old3 | 3 new2 | 4 new3 | 5 new4 | 6 ctx5   (new lines: 1, -, -, 2, 3, 4, 5)
+    expect(diffRows(patch, "unified", 2, 3)).toEqual([3, 4]);
+    expect(diffRows(patch, "unified", 1, 1)).toEqual([0, 0]);
+    expect(diffRows(patch, "unified", 4, 5)).toEqual([5, 6]);
+    expect(diffRows(patch, "unified", 9, 12)).toBeUndefined();
+  });
+  test("split: the removed lines share rows with the added ones", () => {
+    // rows: 0 ctx1 | 1 old2/new2 | 2 old3/new3 | 3 -/new4 | 4 ctx5
+    expect(diffRows(patch, "split", 2, 3)).toEqual([1, 2]);
+    expect(diffRows(patch, "split", 4, 5)).toEqual([3, 4]);
+  });
+  test("a second hunk restarts at its own line number", () => {
+    const two = patch + ["@@ -20,2 +21,2 @@", " keep", "-x", "+y", ""].join("\n");
+    expect(diffRows(two, "unified", 22, 22)).toEqual([9, 9]);
+  });
+});

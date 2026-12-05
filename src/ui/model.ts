@@ -59,6 +59,48 @@ export function authorLabel(n: { author: string; name?: string }): { name: strin
   const letters = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => Array.from(w)[0]!.toUpperCase()).join("");
   return { name, user: n.author && n.author !== name ? `@${n.author}` : undefined, initials: letters || "?" };
 }
+/** Breaks text into at most `maxLines` lines of at most `width` characters (words are kept whole when they fit); what does not fit ends the last line with an ellipsis. */
+export function wrapText(text: string, width: number, maxLines: number): string[] {
+  const w = Math.max(8, width); const out: string[] = []; let more = false;
+  for (const para of text.replace(/\r/g, "").split("\n")) {
+    let line = "";
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      let rest = word;
+      while (Array.from(rest).length > w) { if (line) { out.push(line); line = ""; } const chars = Array.from(rest); out.push(chars.slice(0, w).join("")); rest = chars.slice(w).join(""); }
+      if (!line) line = rest; else if (Array.from(line).length + 1 + Array.from(rest).length <= w) line += ` ${rest}`; else { out.push(line); line = rest; }
+    }
+    out.push(line);
+  }
+  while (out.length && out[out.length - 1] === "") out.pop();
+  if (out.length > maxLines) { more = true; out.length = maxLines; }
+  if (more && out.length) { const last = Array.from(out[out.length - 1]!); out[out.length - 1] = (last.length >= w ? last.slice(0, w - 1) : last).join("") + "…"; }
+  return out;
+}
+/**
+ * Which rows of a file's diff show the new-side lines `start`..`end` (0-based, first and last; the rows a diff view counts for `highlightLines`), or undefined when none of them is in the patch.
+ * `patch` is the unified diff of one file; the header lines are not rows, nor are hunk headers. In a split view a block of removed lines next to added ones shares its rows.
+ */
+export function diffRows(patch: string, view: "unified" | "split", start: number, end: number): [number, number] | undefined {
+  let row = 0; let newLine = 0; let first = -1; let last = -1; let inHunk = false;
+  const hit = (r: number, n: number) => { if (n >= start && n <= end) { if (first < 0) first = r; last = r; } };
+  const lines = patch.replace(/\r/g, "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) { newLine = Number(h[1]); inHunk = true; continue; }
+    if (!inHunk || l.startsWith("\\")) continue;
+    if (l.startsWith("-") || l.startsWith("+")) {
+      // one block: the removed lines, then the added ones
+      let removed = 0; let added = 0; const adds: number[] = [];
+      for (; i < lines.length && lines[i]!.startsWith("-"); i++) removed++;
+      for (; i < lines.length && lines[i]!.startsWith("+"); i++) { added++; adds.push(newLine++); }
+      i--;
+      if (view === "split") { for (let j = 0; j < adds.length; j++) hit(row + j, adds[j]!); row += Math.max(removed, added); }
+      else { row += removed; for (let j = 0; j < adds.length; j++) hit(row + j, adds[j]!); row += added; }
+    } else if (l.startsWith(" ") || l === "") { if (l === "" && i === lines.length - 1) continue; hit(row, newLine); row++; newLine++; }
+  }
+  return first < 0 ? undefined : [first, last];
+}
 /** The threads still open (what the comment count counts): a resolvable thread that is not resolved. */
 export const unresolved = (threads: ReviewThread[]) => threads.filter((t) => t.resolvable === true && !t.resolved);
 /** The threads the review window can show: those on a line of a file. */

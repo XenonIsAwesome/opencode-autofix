@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
-import { MrSection } from "../../src/tui";
+import { DiffComments, MrSection } from "../../src/tui";
 import { RPC_EVENT } from "../../src/rpc";
 
 const sum = (o: any = {}) => ({ enabled: false, status: "off", ci: "running", ciLabel: "running", mr: { number: 75, title: "Fix the parser", url: "http://x/75", state: "open", additions: 12, deletions: 3 }, ...o });
@@ -111,5 +111,29 @@ describe("TUI MR section", () => {
       await tick(); await t.renderOnce();
       expect(t.captureCharFrame()).toContain(glyph);
     }
+  });
+});
+
+describe("TUI diff window comments", () => {
+  const note = (n: number, author: string, name: string, body: string) => ({ id: n, author, name, body, updatedAt: "", url: `http://x/75#note_${n}` });
+  const threads = [
+    { id: "T1", resolvable: true, resolved: false, file: "src/popup.ts", line: 4, endLine: 8, notes: [note(1, "xenon", "Xenon Is Awesome", "test")] },
+    { id: "T2", resolvable: true, resolved: true, file: "src/a.ts", line: 1, notes: [note(2, "x", "Resolved One", "done")] }, // resolved: not shown
+    { id: "T3", resolvable: true, resolved: false, file: "src/b.ts", line: 9, notes: [note(3, "riley", "Riley Reviewer", "Please rename line9 to something descriptive."), note(4, "bot", "Bot", "ok")] },
+  ];
+  const ctxFor = (calls: any[] = []) => ({
+    client: { rpc: () => ({ summary: async () => sum({ mr: { number: 75, title: "t", url: "u", state: "open", comments: 2 } }), threads: async (i: any) => { calls.push(i); return { threads }; } }) },
+    data: { listen: () => () => {} }, theme: { text: "#000000" }, themeMode: "dark", location: { directory: "/x" },
+  });
+  test("lists the unresolved threads with name, user, file, lines and a way to open them", async () => {
+    const calls: any[] = []; const c = ctxFor(calls);
+    const t = await testRender(() => <DiffComments ctx={c} sessionID="s" width={80} />, { width: 84, height: 14 });
+    await tick(); await tick(); await t.renderOnce();
+    const f = t.captureCharFrame();
+    expect(f).toContain("2 unresolved comments");
+    expect(f).toContain("Xenon Is Awesome"); expect(f).toContain("@xenon"); expect(f).toContain("src/popup.ts"); expect(f).toContain("Lines 4–8"); expect(f).toContain("↗");
+    expect(f).toContain("Riley Reviewer"); expect(f).toContain("+1 reply");
+    expect(f).not.toContain("Resolved One");
+    expect(calls).toEqual([{ sessionID: "s", ref: "75" }]);
   });
 });
