@@ -29,7 +29,7 @@ export interface PersistedMr {
   headSha?: string; mrState?: string; resolvedThreads?: string[];
 }
 /** An added merge request as saved: project path and number, and who added it (an entry without `by`, from an older version, counts as the user's). */
-export interface SavedMr { path: string; number: number; by?: "user" | "agent" }
+export interface SavedMr { path: string; number: number; by?: "user" | "agent"; /** whether autofix was on for this merge request (older saves lack it: it follows the session) */ on?: boolean }
 export interface Deps {
   host: Host;
   resolve(dir: string): Promise<Resolved>;
@@ -63,7 +63,7 @@ interface Sess {
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
-  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: SavedMr[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef; /** who added this merge request (only on an added one): the agent may not remove what the user added */ addedBy?: "user" | "agent";
+  extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: SavedMr[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef; /** who added this merge request (only on an added one): the agent may not remove what the user added */ addedBy?: "user" | "agent"; /** a restored added MR whose saved state said nothing: it follows the session once that is switched on */ followsSession?: boolean;
   jobs?: Job[]; jobsKey?: string; cid?: CiDetail; /** unresolved review threads (the comment count); `key` says which state of the MR it was counted for */ unres?: { key: string; at: number; n: number };
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
@@ -98,7 +98,10 @@ export class Controller {
     await this.restoreExtras(s);
     if (s.enabled) return;
     const res = await this.d.resolve(s.dir);
-    if (res.ok && this.wants(id, res.branchKey)) await this.enable(id);
+    if (!res.ok || !this.wants(id, res.branchKey)) return;
+    // Only the branch's own merge request: each added one comes back in the state it was saved in (a saved entry without one follows the session).
+    await this.enable(id, { extras: false });
+    for (const x of s.extras) if (x.followsSession) { x.followsSession = false; await this.startUnit(x); }
   }
   /** Should autofix be on for this session and branch: the user's remembered choice, else the default for branches they have not chosen for. */
   private wants(id: string, branchKey: string): boolean {
@@ -141,7 +144,7 @@ export class Controller {
           if (!validProjectPath(x.path)) throw new PermanentError(`not a valid project path: ${String(x.path).slice(0, 80)}`);
           const repo = samePath(x.path, res.repo.path) ? res.repo : await res.provider.findRepo(x.path);
           if (!repo) throw new PermanentError(`project ${x.path} not found`);
-          await this.addUnit(s, res, repo, x.number, true, x.by ?? "user"); done.add(mk(x.path, x.number));
+          await this.addUnit(s, res, repo, x.number, true, x.by ?? "user", x.on); done.add(mk(x.path, x.number));
         } catch (e) {
           const id = mk(x.path, x.number); const label = samePath(x.path, res.repo.path) ? `!${x.number}` : `${x.path}!${x.number}`;
           if (e instanceof EndedError) { done.add(id); changed = true; }
@@ -161,7 +164,7 @@ export class Controller {
   }
   /** The live added MRs, plus the saved ones that could not be restored just now (so a failed restore never silently drops them). */
   private saveExtras(root: Sess) {
-    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned!, by: x.addedBy ?? "user" }));
+    const live = root.extras.map((x) => ({ path: x.pinnedRepo!.path, number: x.pinned!, by: x.addedBy ?? "user", on: x.enabled }));
     this.d.persist.setExtras?.(root.id, [...live, ...(root.unrestored ?? []).filter((u) => !live.some((l) => mk(l.path, l.number) === mk(u.path, u.number)))]);
   }
   dirOf(id: string): string { return this.sess(id).dir; }
@@ -178,8 +181,13 @@ export class Controller {
   private free(s: Sess): boolean { const r = this.root(s); return r.idle && !this.units(r).some((u) => u.working); }
   detach(id: string) { const s = this.s.get(id); if (!s) return; this.stop(s); this.s.delete(id); }
   /** Session deleted or archived: switch off. */
-  async enable(id: string): Promise<Status> {
+  /**
+   * Switch autofix on. Without `ref` it is the whole session: the branch's own merge request and every added one. With `ref` it is one merge request
+   * (its number, or `group/project!number`); the others keep the state they are in. `extras: false` starts only the branch's own merge request.
+   */
+  async enable(id: string, opt: { ref?: number | string; extras?: boolean } = {}): Promise<Status> {
     const s = this.sess(id);
+    if (opt.ref !== undefined) { const u = this.unitFor(s, opt.ref); if (u !== s) { await this.startUnit(u); return u.status; } }
     s.enabled = true; s.abort = new AbortController();
     await this.detect(s);
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, true);
@@ -188,30 +196,64 @@ export class Controller {
     this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
     void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
     // The added MRs start in parallel and do not hold the branch's own MR back: a slow or failing forge must not delay enabling the session.
-    for (const x of s.extras) {
-      x.enabled = true; x.abort = new AbortController();
-      void this.detect(x).then(() => {
-        if (!s.enabled || this.gone(x)) return;
-        if (x.status === "other-instance") this.d.host.notify(s.id, "warning", `MR !${x.pinned} is watched by another instance of autofix, so it is not watched here.`);
-      }).catch((e) => { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; })
-        .finally(() => { if (s.enabled && !this.gone(x)) { if (this.d.autoStart) this.schedule(x, 0); this.emit(s); } }); // a failed start is retried by the poll
-    }
+    if (opt.extras !== false && opt.ref === undefined) for (const x of s.extras) void this.startUnit(x, true);
+    this.saveExtras(s);
     this.emit(s);
     if (this.d.autoStart) this.schedule(s, 0);
     return s.status;
   }
-  disable(id: string, why?: string) {
+  /** Start one added merge request (the session-level enable does it for each in parallel). */
+  private async startUnit(x: Sess, quiet = false) {
+    const root = this.root(x);
+    x.enabled = true; x.abort = new AbortController();
+    try { await this.detect(x); } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
+    if (this.gone(x)) return;
+    if (x.status === "other-instance") this.d.host.notify(root.id, "warning", `MR !${x.pinned} is watched by another instance of autofix, so it is not watched here.`);
+    else if (!quiet) this.d.host.notify(root.id, "info", `Autofix on for MR ${this.refOf(root, x) ?? `!${x.pinned}`}.`);
+    if (this.d.autoStart) this.schedule(x, 0); // a failed start is retried by the poll
+    this.saveExtras(root); this.emit(root);
+  }
+  /** Switch autofix off: the whole session without `ref`, else one merge request (the others keep watching). `extras: false` keeps the added ones as they are. */
+  disable(id: string, why?: string, o: { ref?: number | string; extras?: boolean } = {}) {
     const s = this.sess(id);
-    this.stop(s); s.enabled = false; s.status = "off";
-    for (const x of s.extras) { x.enabled = false; x.status = "off"; }
+    if (o.ref !== undefined) {
+      const u = this.unitFor(s, o.ref);
+      if (u !== s) {
+        this.stopOne(u); u.enabled = false; u.status = "off";
+        this.d.host.notify(id, "info", why ?? `Autofix off for MR ${this.refOf(s, u) ?? `!${u.pinned}`}.`);
+        this.saveExtras(s); this.emit(s); this.ensureView(u); return;
+      }
+      o = { ...o, extras: false };
+    }
+    if (o.extras === false) this.stopOne(s); else this.stop(s);
+    s.enabled = false; s.status = "off";
+    if (o.extras !== false) for (const x of s.extras) { x.enabled = false; x.status = "off"; }
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, false);
-    this.d.host.notify(id, "info", why ?? "Autofix off.");
+    this.d.host.notify(id, "info", why ?? (o.extras === false ? `Autofix off for MR !${s.cr?.number ?? "?"}.` : "Autofix off."));
+    this.saveExtras(s);
     this.emit(s); for (const u of this.units(s)) this.ensureView(u);
+  }
+  /** The merge request a ref names in this session: none (or the branch's own) is the session's own unit. */
+  private unitFor(root: Sess, ref?: number | string): Sess {
+    if (ref === undefined) return root;
+    const u = this.find(root, ref);
+    if (!u) throw new Error(`MR ${String(ref).trim()} is not one of the merge requests of this session.`);
+    return u;
+  }
+  /** Is autofix on for anything in this session? */
+  private anyOn(root: Sess): boolean { return this.units(root).some((u) => u.enabled); }
+  /** For the tools: is autofix on for one merge request (by ref), or for all of them (no ref)? */
+  isEnabled(id: string, ref?: number | string): boolean { const root = this.sess(id); return ref === undefined ? this.units(root).every((u) => u.enabled) : this.unitFor(root, ref).enabled; }
+  /** Is autofix on for at least one merge request of the session? */
+  anyEnabled(id: string): boolean { return this.anyOn(this.sess(id)); }
+  /** Stop one unit's timer, in-flight work and lock (its siblings keep running). */
+  private stopOne(s: Sess) {
+    if (s.timer) clearTimeout(s.timer); s.timer = undefined; s.abort.abort();
+    if (s.mrKey) this.d.lock?.release(s.mrKey);
   }
   private stop(s: Sess) {
     for (const x of s.extras) this.stop(x);
-    if (s.timer) clearTimeout(s.timer); s.timer = undefined; s.abort.abort();
-    if (s.mrKey) this.d.lock?.release(s.mrKey);
+    this.stopOne(s);
   }
   dispose() { for (const s of [...this.s.values()]) this.stop(s); this.s.clear(); }
   resume(id: string) { const s = this.sess(id); s.counter.resume(); if (s.status === "needs-you") s.status = "watching"; this.persistMr(s); }
@@ -273,8 +315,10 @@ export class Controller {
     if (!res.ok) throw new Error(`cannot reach the forge for this directory: ${res.detail}`);
     if (!root.cr) await this.detect(root);
     // Only a well-formed project path is ever compared or looked up (no "..", empty or odd segments), so the check never depends on how the provider encodes it.
+    // A project path in a `group/project!N` reference is limited for the agent; the address of a merge request (what a person pastes or an agent reads in a comment) is not: any project of the forge host.
     const allow = (path: string) => validProjectPath(path) && (by === "user" || this.local(root, path) || !!this.d.allowProject?.(path));
-    let repo: RepoRef; let number: number;
+    const allowAddress = (path: string) => validProjectPath(path);
+    let repo: RepoRef; let number: number; let byAddress = false;
     const text = String(ref).trim();
     const q = /^([^\s/][^\s!]*)!(\d+)$/.exec(text);
     if (/^!?\d+$/.test(text)) { repo = res.repo; number = Number(text.replace("!", "")); }
@@ -292,13 +336,12 @@ export class Controller {
         if (parsed === undefined) throw new Error(`not a merge request number, group/project!number or the address of a merge request (…/-/merge_requests/N): ${text.slice(0, 120)}`);
         if (parsed === "other-host") throw new PermanentError(`that merge request is on another GitLab host than this session's (${res.repo.host}): ${text.slice(0, 120)}`);
         if (!validProjectPath(parsed.path)) throw new PermanentError(`not a valid project path: ${parsed.path.slice(0, 80)}`);
-        if (!allow(parsed.path)) throw new PermanentError(this.refusal(root, res, parsed.path));
       }
-      const found = await res.provider.resolveChangeRequestUrl?.(text, allow);
+      const found = await res.provider.resolveChangeRequestUrl?.(text, allowAddress);
       if (!found) throw new Error(parsed && parsed !== "other-host" ? `project ${parsed.path} not found (or no access)` : `not a merge request number, group/project!number or an address of a merge request ${by === "user" ? "on this GitLab host" : "in a project autofix may watch"}: ${text.slice(0, 120)}`);
-      repo = found.repo; number = found.number;
+      repo = found.repo; number = found.number; byAddress = true;
     }
-    const unit = await this.addUnit(root, res, repo, number, false, by);
+    const unit = await this.addUnit(root, res, repo, number, false, by, undefined, byAddress);
     this.saveExtras(root);
     this.emit(root);
     return { number, ref: this.refOf(root, unit)!, project: repo.path, title: unit.cr!.title, url: unit.cr!.url, state: unit.cr!.state };
@@ -306,7 +349,7 @@ export class Controller {
   /** `!7` for a merge request of the session's project, `group/project!7` for another one, as in messages to the user. */
   private label(root: Sess, path: string, number: number): string { return root.res && root.res.repo.path.toLowerCase() === path.toLowerCase() ? `!${number}` : `${path}!${number}`; }
   private refusal(root: Sess, res: Extract<Resolved, { ok: true }>, path: string): string {
-    return `only merge requests of this project (${res.repo.path})${this.d.allowProject ? " or an allowed project (config: watch.allowedProjects)" : ""} can be added by the agent, not ${path}. The user can add any project with /autofix add.`;
+    return `only merge requests of this project (${res.repo.path})${this.d.allowProject ? " or an allowed project (config: watch.allowedProjects)" : ""} can be added by the agent by reference, not ${path}. Pass the web address of the merge request instead (any project of this GitLab host), or the user can add it with /autofix add.`;
   }
   /** Stop watching a merge request that was added with track. The branch's own merge request cannot be removed. */
   untrack(id: string, ref: number | string, by: "user" | "agent" = "user") {
@@ -335,18 +378,18 @@ export class Controller {
    * A merge request is identified by project and number (iids repeat across projects), so a number that is taken in the same project is refused.
    * A saved entry that is restored was allowed when it was added.
    */
-  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false, by: "user" | "agent" = "agent"): Promise<Sess> {
+  private async addUnit(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring = false, by: "user" | "agent" = "agent", on?: boolean, byAddress = false): Promise<Sess> {
     // The branch's own MR must be known before the duplicate check: otherwise its number passes and both units would watch it.
     if (!root.cr && !restoring) await this.detect(root);
-    if (!restoring && by === "agent" && !this.local(root, repo.path) && !this.d.allowProject?.(repo.path)) throw new PermanentError(this.refusal(root, res, repo.path));
+    if (!restoring && by === "agent" && !byAddress && !this.local(root, repo.path) && !this.d.allowProject?.(repo.path)) throw new PermanentError(this.refusal(root, res, repo.path));
     // Reserve the merge request before the first await: the agent may issue several add calls at once, and each must see the others.
     if (!root.adding) root.adding = new Set<string>();
     const adding = root.adding; const id = mk(repo.path, number);
     if (adding.has(id)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already being added to this session`);
     adding.add(id);
-    try { return await this.addUnitReserved(root, res, repo, number, restoring, by); } finally { adding.delete(id); }
+    try { return await this.addUnitReserved(root, res, repo, number, restoring, by, on); } finally { adding.delete(id); }
   }
-  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent"): Promise<Sess> {
+  private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent", on?: boolean): Promise<Sess> {
     const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
     if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
@@ -355,7 +398,8 @@ export class Controller {
     catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
     if (restoring && cr.state !== "open") throw new EndedError();
     const u = this.newSess(root.id, root.dir);
-    u.owner = root; u.addedBy = by; u.pinned = number; u.pinnedRepo = repo; u.enabled = root.enabled; u.status = root.enabled ? "watching" : "off";
+    u.owner = root; u.addedBy = by; u.pinned = number; u.pinnedRepo = repo; u.enabled = on ?? this.anyOn(root); u.status = u.enabled ? "watching" : "off";
+    if (restoring && on === undefined) { u.followsSession = true; u.enabled = false; u.status = "off"; } // an old save: it follows the branch's remembered choice
     await this.detect(u);
     if (!u.cr) throw new Error(`merge request !${cr.number} could not be watched (${u.detail ?? u.status})`);
     root.extras.push(u);
@@ -446,8 +490,7 @@ export class Controller {
     const want = this.wants(s.id, res.branchKey);
     if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
-    for (const x of s.extras) { x.enabled = s.enabled; x.status = s.enabled ? "watching" : "off"; }
-    await this.detect(s);
+    await this.detect(s); // the added merge requests keep their own state: the branch's remembered choice is only about its own merge request
     // The new branch's own MR may be one that is already added: keep the added one out, or both units would watch it.
     const own = (s as Sess).cr; // detect() set it; the assignments above narrowed it to undefined
     if (own) {
@@ -582,12 +625,12 @@ export class Controller {
   // ---------- status and tools ----------
   report(id: string) {
     const s = this.sess(id);
-    return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, added: s.extras.filter((x) => x.cr).map((x) => ({ number: x.cr!.number, ref: this.refOf(s, x)!, title: x.cr!.title, url: x.cr!.url })), pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
+    return { status: s.status, detail: s.detail, host: s.res?.hostNote, mr: s.cr ? { number: s.cr.number, title: s.cr.title, url: s.cr.url } : undefined, added: s.extras.filter((x) => x.cr).map((x) => ({ number: x.cr!.number, ref: this.refOf(s, x)!, title: x.cr!.title, url: x.cr!.url, enabled: x.enabled })), pipeline: s.pipelineStatus, lastPollOk: s.lastPollOk, attempts: s.counter.rounds, maxAttempts: this.d.maxAttempts, enabled: s.enabled, errors: s.errors, retryAfter: s.retryAfter };
   }
   private entry(u: Sess): MrEntry | undefined {
     const cr = u.cr; if (!cr) return undefined;
     const root = this.root(u);
-    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions, comments: u.unres?.n }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions, comments: u.unres?.n, enabled: u.enabled }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
   }
   private summarize(s: Sess): Summary {
     const own = this.entry(s);
@@ -612,9 +655,9 @@ export class Controller {
   /** `mr` picks one of the merge requests added to the session; without it the branch's own. */
   private tool(id: string, mr?: number | string) {
     const root = this.sess(id);
-    if (!root.enabled) throw new Error("autofix is off for this session. Ask the user to run /autofix on.");
     const s = mr === undefined || (typeof mr === "number" && root.cr?.number === mr) ? root : this.find(root, mr);
     if (!s) throw new Error(`MR ${mr} is not watched in this session. Add it with autofix_add_mr first (use group/project!number for another project).`);
+    if (!s.enabled) throw new Error(`autofix is off for ${s === root ? "this branch's merge request" : `MR ${mr}`}. Ask the user to turn it on (/autofix on), or call autofix_enable.`);
     if (!s.cr || !s.res) throw new Error("no merge request is being watched for this branch.");
     return { s, p: s.res.provider, cr: s.cr, root };
   }

@@ -9,6 +9,8 @@ export interface MrView {
   additions?: number; deletions?: number;
   /** Comments written by people on the merge request (shown as a bubble with a number after the diff stats). */
   comments?: number;
+  /** Autofix is on for this merge request (each is switched on and off by itself); absent from an older plugin version (use the summary's `enabled`). */
+  enabled?: boolean;
   /** How a tool or command names it: the number in the session's own project, `group/project!number` in another. Absent from an older plugin version (use `number`). */
   ref?: string;
   /** The project of a merge request that is not in the session's own project (cross-project); absent for the project's own. */

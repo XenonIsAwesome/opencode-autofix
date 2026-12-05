@@ -354,13 +354,13 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
     test("report lists the added MRs (shown by /autofix status)", async () => {
       const { c } = two();
       c.attach("s1", "/x"); await c.track("s1", 99);
-      expect(c.report("s1").added).toEqual([{ number: 99, ref: "99", title: "other", url: "http://mr/99" }]);
+      expect(c.report("s1").added).toEqual([{ number: 99, ref: "99", title: "other", url: "http://mr/99", enabled: false }]);
     });
     test("only the session's own project can be added, and a number only once", async () => {
       const { w, c } = two();
       (w.provider as any).resolveChangeRequestUrl = async (u: string) => ({ repo: { host: "h", path: "other/private" }, number: Number(u.split("/").pop()) });
       c.attach("s1", "/x"); await c.enable("s1");
-      await expect(c.track("s1", "http://x/other/private/-/merge_requests/3")).rejects.toThrow("only merge requests of this project");
+      await expect(c.track("s1", "other/private!3")).rejects.toThrow("only merge requests of this project"); // by reference; the web address of a merge request is not limited
       expect(c.view("s1").mrs).toBeUndefined();
       (w.provider as any).resolveChangeRequestUrl = async () => ({ repo, number: 56 });
       await expect(c.track("s1", "http://x/g/p/-/merge_requests/56")).rejects.toThrow("already watched"); // the branch's own number
@@ -449,7 +449,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
         c.attach("s1", "/x"); await c.restore("s1"); expect((c as any).s.get("s1").unrestored).toHaveLength(1);
         w.down = false; await c.track("s1", 99); // added by hand
         await c.restore("s1");
-        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
+        expect((c as any).s.get("s1").unrestored).toEqual([]); expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent", on: false }]);
       });
       test("a saved MR that is not restored yet can be removed", async () => {
         const { w, c, saved } = withSaved([{ path: "g/p", number: 99 }, { path: "g/p", number: 98 }]);
@@ -589,12 +589,48 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       expect(saved.s1 ?? []).toEqual([]); // ... and from what is saved
       expect(() => c.untrack("s1", 99)).toThrow("not one of");
     });
+    test("autofix is switched on and off for each merge request by itself", async () => {
+      const { w, c, notes } = two();
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const on = () => Object.fromEntries(c.view("s1").mrs!.map((e) => [e.mr.ref, e.mr.enabled]));
+      expect(on()).toEqual({ "56": true, "99": true });
+      c.disable("s1", undefined, { ref: 99 }); // turning off the added one: the branch's own merge request keeps going
+      expect(on()).toEqual({ "56": true, "99": false });
+      expect(c.view("s1").enabled).toBe(true);
+      expect(notes.some((n) => n.includes("Autofix off for MR 99"))).toBe(true);
+      await expect(c.mrStatus("s1", 99)).rejects.toThrow("autofix is off for MR 99"); // its tools are off, the other's are not
+      expect((await c.mrStatus("s1")).mr.number).toBe(56);
+      await c.enable("s1", { ref: 99 }); expect(on()).toEqual({ "56": true, "99": true });
+      c.disable("s1", undefined, { ref: 56 }); // and the other way round: the branch's own off, the added one on
+      expect(on()).toEqual({ "56": false, "99": true });
+      expect((await c.mrStatus("s1", 99)).mr.number).toBe(99);
+      await expect(c.mrStatus("s1")).rejects.toThrow("autofix is off for this branch's merge request");
+      c.disable("s1"); expect(on()).toEqual({ "56": false, "99": false }); // the whole session
+      await c.enable("s1", { ref: 99 }); expect(on()).toEqual({ "56": false, "99": true }); // one back on
+      await c.enable("s1"); expect(on()).toEqual({ "56": true, "99": true }); // all back on
+      void w;
+    });
+    test("each merge request comes back after a restart in the state it was left in", async () => {
+      const saved: any = {}; const toggles: any = {};
+      const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; }, getToggle: (s: string, b: string) => !!toggles[`${s}|${b}`], hasToggle: (s: string, b: string) => `${s}|${b}` in toggles, setToggle: (s: string, b: string, on: boolean) => { toggles[`${s}|${b}`] = on; } };
+      const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
+      first.c.attach("s1", "/x"); await first.c.enable("s1"); await first.c.track("s1", 99);
+      first.c.disable("s1", undefined, { ref: 56 }); // the added one stays on
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent", on: true }]);
+      const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
+      second.c.attach("s1", "/x"); await second.c.restore("s1");
+      expect(Object.fromEntries(second.c.view("s1").mrs!.map((e) => [e.mr.ref, e.mr.enabled]))).toEqual({ "56": false, "99": true });
+      // an entry saved by an older version has no state: it follows the branch's remembered choice
+      const old = two(); toggles["s2|fix"] = true; saved.s2 = [{ path: "g/p", number: 99, by: "agent" }]; (old.c as any).d.persist = { ...(old.c as any).d.persist, ...persist };
+      old.c.attach("s2", "/x"); await old.c.restore("s2");
+      expect(Object.fromEntries(old.c.view("s2").mrs!.map((e) => [e.mr.ref, e.mr.enabled]))).toEqual({ "56": true, "99": true });
+    });
     test("added MRs survive a restart and are switched on and off with the session", async () => {
       const saved: any = {};
       const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; } };
       const first = two(); (first.c as any).d.persist = { ...(first.c as any).d.persist, ...persist };
       first.c.attach("s1", "/x"); await first.c.track("s1", 99);
-      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent" }]);
+      expect(saved.s1).toEqual([{ path: "g/p", number: 99, by: "agent", on: false }]);
       const second = two(); (second.c as any).d.persist = { ...(second.c as any).d.persist, ...persist };
       second.c.attach("s1", "/x"); await second.c.restore("s1");
       second.c.view("s1"); await (second.c as any).tick((second.c as any).s.get("s1"));
@@ -640,7 +676,7 @@ describe("merge requests of other projects", () => {
     const p = w.provider as any;
     p.parseChangeRequestUrl = (u: string) => { const m = /^http:\/\/(\S+?)\/(.+?)\/-\/merge_requests\/(\d+)/.exec(u); return m ? (m[1] === "x" ? { path: m[2], number: Number(m[3]) } : "other-host") : undefined; };
     c.attach("s1", "/x"); await c.enable("s1");
-    await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("only merge requests of this project (g/p)");
+    await expect(c.track("s1", "x/other!7")).rejects.toThrow("only merge requests of this project (g/p)");
     await expect(c.track("s1", "http://elsewhere/g/p/-/merge_requests/7")).rejects.toThrow("another GitLab host than this session's (h)");
     await expect(c.track("s1", "http://x/g/p/-/issues/7")).rejects.toThrow("not a merge request number, group/project!number or the address of a merge request");
     p.resolveChangeRequestUrl = async () => undefined; // the project of the session itself, but the forge does not know it (no access)
@@ -651,11 +687,10 @@ describe("merge requests of other projects", () => {
     const { w, c } = cross();
     c.attach("s1", "/x"); await c.enable("s1");
     await expect(c.track("s1", "x/other!7")).rejects.toThrow("only merge requests of this project");
-    await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("not a merge request");
-    expect(w.asked).toEqual([]); // neither the reference nor the address caused a lookup of the refused project
+    expect(w.asked).toEqual([]); // a refused reference caused no lookup of the project
     expect(c.view("s1").mrs).toBeUndefined();
-    const r = await c.track("s1", "x/other!7", "user"); // the same project, by the user
-    expect(w.asked).toEqual(["x/other"]);
+    // The web address of a merge request is not limited to the allowed projects: any project of the host, like what the user pastes.
+    const r = await c.track("s1", "http://x/x/other/-/merge_requests/7");
     expect(r).toMatchObject({ number: 7, ref: "x/other!7", project: "x/other" });
     const v = c.view("s1");
     expect(v.mrs!.map((e) => [e.mr.ref, e.mr.project, e.mr.added])).toEqual([["56", undefined, false], ["x/other!7", "x/other", true]]);
@@ -749,7 +784,7 @@ describe("merge requests of other projects", () => {
     c.attach("s1", "/x"); await c.restore("s1");
     expect(w.asked).toEqual(["x/other"]); // only the well-formed entry was looked up
     expect(c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);
-    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user", on: false }]);
     expect(notes.some((n) => n.startsWith("warning:Dropped the saved merge request"))).toBe(true);
   });
   test("messages name the project of a merge request that is being added twice", async () => {
@@ -763,7 +798,7 @@ describe("merge requests of other projects", () => {
     const persist = (store: any) => ({ getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, e: any[]) => { saved[s] = e; } });
     const a = cross(); (a.c as any).d.persist = { ...(a.c as any).d.persist, ...persist(a.store) };
     a.c.attach("s1", "/x"); await a.c.track("s1", "x/other!7", "user");
-    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user" }]);
+    expect(saved.s1).toEqual([{ path: "x/other", number: 7, by: "user", on: false }]);
     const b = cross(); (b.c as any).d.persist = { ...(b.c as any).d.persist, ...persist(b.store) };
     b.c.attach("s1", "/x"); await b.c.restore("s1");
     expect(b.c.view("s1").mrs!.map((e) => e.mr.ref)).toEqual(["56", "x/other!7"]);

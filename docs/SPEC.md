@@ -206,8 +206,9 @@ The agent talks to GitLab only through tools the plugin registers, so no token e
 | `autofix_reply` | Reply in a thread, with the marker |
 | `autofix_resolve_thread` | Resolve a thread |
 | `autofix_comment` | Post a top-level MR comment, with the marker |
-| `autofix_add_mr` | Also watch another MR in this session (number, `group/project!number` or web address): of the same project, a fork's upstream, or a project the config allows (`watch.allowedProjects`); the user's `/autofix add` may add any project of the host. A merge request is identified by project and number; it is shown in the panel and its events reach the agent. The other tools then take an optional `mr` |
-| `autofix_enable` | Turn autofix on for the session (the same as `/autofix on`) when the user asks; does nothing if it is already on |
+| `autofix_add_mr` | Also watch another MR in this session (number, `group/project!number` or web address): by web address any project of the host; by number or `group/project!number` the same project, a fork's upstream, or a project the config allows (`watch.allowedProjects`); the user's `/autofix add` may add any project of the host. A merge request is identified by project and number; it is shown in the panel and its events reach the agent. The other tools then take an optional `mr` |
+| `autofix_enable` | Turn autofix on when the user asks (the same as `/autofix on`): for all merge requests of the session, or for one with `mr`; does nothing for what is already on |
+| `autofix_disable` | Turn autofix off when the user asks (the same as `/autofix off`): for all merge requests of the session, or for one with `mr` (the others keep going) |
 | `autofix_remove_mr` | Stop watching an MR added with `autofix_add_mr` |
 
 If opencode can enable tools per session, expose them only while autofix is on. Otherwise they stay registered and return a clear error when autofix is off.

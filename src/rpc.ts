@@ -18,7 +18,8 @@ export const AutofixRpc = {
     removeMr: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID", "ref"]), output: obj() },
     /** The comment threads of one merge request of a session (by its `ref`; omitted: the branch's own), for the review view. */
     threads: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID"]), output: obj() },
-    setEnabled: { input: obj({ sessionID: { type: "string" }, enabled: { type: "boolean" } }, ["sessionID", "enabled"]), output: obj() },
+    /** Turn autofix on or off: for one merge request when `ref` (its `ref` from the summary) is given, else for the whole session. */
+    setEnabled: { input: obj({ sessionID: { type: "string" }, enabled: { type: "boolean" }, ref: { type: "string" } }, ["sessionID", "enabled"]), output: obj() },
   },
   events: {
     changed: { schema: obj({ sessionID: { type: "string" }, summary: { type: "object" } }, ["sessionID", "summary"]) },

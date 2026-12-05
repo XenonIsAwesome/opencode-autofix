@@ -99,6 +99,9 @@ export function ciPanel(d: CiDetail | undefined): { failed: CiJob[]; rows: CiRow
   return { failed: d.failed, rows: d.failed.length ? [] : all.filter((r) => r.count > 0), summary: d.failed.length ? ciSummaryText(d) : "", pipelineUrl: d.pipelineUrl };
 }
 
+/** Is autofix on for this merge request: its own state, else (an older plugin version) the session's. */
+export const mrEnabled = (e: MrEntry, s: Summary | undefined) => e.mr.enabled ?? !!s?.enabled;
+
 /** The merge requests a session shows: its `mrs`, else the single `mr` of an older plugin version. */
 export function entriesOf(s: Summary | undefined): MrEntry[] {
   if (!s) return [];

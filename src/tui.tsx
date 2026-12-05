@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrIcon, mrName, mrRef } from "./ui/model";
+import { ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrEnabled, mrIcon, mrName, mrRef } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -62,6 +62,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   const dim = (c: string) => (c === COLORS.blue ? "#2b5a94" : c === COLORS.red ? "#7a2b29" : c);
   const menu = async (e: MrEntry) => {
     const s = sum(); if (!s) return;
+    const on = mrEnabled(e, s); // each merge request is switched on and off by itself
     // The default is a setting of the plugin, not of this MR: offered here because the TUI has no settings page. An old plugin version has no such call, so the item is left out.
     let dflt: boolean | undefined;
     try { dflt = (await rpc().settings())?.defaultEnabled; } catch { /* older plugin: no setting */ }
@@ -70,7 +71,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
       options: [
         { title: "Open on GitLab", value: "open" },
         { title: "Copy Link", value: "copy" },
-        { title: `[${s.enabled ? "x" : " "}] Auto-Fix`, description: s.enabled ? "on for this MR" : "off for this MR", value: "toggle" },
+        { title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" },
         ...(typeof dflt === "boolean" ? [{ title: `[${dflt ? "x" : " "}] Auto-Fix on by default`, description: "for every branch you have not chosen for yet", value: "default" }] : []),
         ...(e.mr.added ? [{ title: "Stop watching this MR", description: "remove it from this list", value: "remove" }] : []),
         { title: "Add a merge request...", description: "from this or another project", value: "add" },
@@ -78,7 +79,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
     });
     if (pick === "open") openUrl(e.mr.url);
     else if (pick === "copy") { const ok = ctx.renderer?.copyToClipboardOSC52?.(e.mr.url); ctx.ui.toast.show({ title: "autofix", message: ok === false ? "Copy not supported by this terminal" : "Link copied", variant: ok === false ? "warning" : "success", duration: 2500 }); }
-    else if (pick === "toggle") setSum(await rpc().setEnabled({ sessionID: props.sessionID, enabled: !s.enabled }));
+    else if (pick === "toggle") setSum(await rpc().setEnabled({ sessionID: props.sessionID, enabled: !on, ref: mrRef(e.mr) }));
     else if (pick === "default") { await rpc().setSettings({ defaultEnabled: !dflt }); ctx.ui.toast.show({ title: "autofix", message: !dflt ? "Auto-Fix now starts on by itself for branches you have not chosen for" : "Auto-Fix no longer starts by itself", variant: "info", duration: 4000 }); }
     else if (pick === "remove") await run(() => rpc().removeMr({ sessionID: props.sessionID, ref: mrRef(e.mr) }));
     else if (pick === "add") await add();
@@ -116,7 +117,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
           <text fg={hex(ctx.theme?.text, "#888888")} wrapMode="none" attributes={UNDERLINE} content={e.mr.title} onMouseUp={() => openUrl(e.mr.url)} />
           <box flexDirection="row" gap={1}>
             <For each={metaParts(e.mr)}>{(p) => <text fg={p.kind === "additions" ? COLORS.green : p.kind === "deletions" ? COLORS.red : COLORS.gray} content={p.kind === "comments" ? `\u{1F4AC} ${p.text}` : p.text} />}</For>
-            <Show when={sum()!.enabled}><text fg={COLORS.gray}>· autofix</text></Show>
+            <Show when={mrEnabled(e, sum())}><text fg={COLORS.gray}>· autofix</text></Show>
           </box>
         </box>
         <box flexDirection="column" width={3}>

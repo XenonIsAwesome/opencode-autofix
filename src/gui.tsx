@@ -8,7 +8,7 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -214,7 +214,8 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   document.addEventListener("click", close); document.addEventListener("keydown", esc);
   onCleanup(() => { clearInterval(poll); try { stop?.(); } catch { /* ignore */ } document.removeEventListener("click", close); document.removeEventListener("keydown", esc); });
 
-  const toggle = async () => { const s = sum(); if (!s || !props.sessionID) return; setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !s.enabled })); };
+  /** Switch autofix for one merge request (the others keep their state). */
+  const toggle = async (e: { mr: { enabled?: boolean } & any }) => { const s = sum(); if (!s || !props.sessionID) return; const on = mrEnabled(e as any, s); setSum(await call("setEnabled", { sessionID: props.sessionID, enabled: !on, ref: mrRef(e.mr) })); };
   const open = (url: string) => { ctx.system.openExternal(url); close(); };
   /** A popup placed at a point of the panel (kept inside its width), or under the element that was clicked. */
   const at = (kind: Pop["kind"], mr: string, x: number, y: number, width: number): Pop => {
@@ -337,8 +338,8 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
           <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(current()!.mr.url); close(); }}>Copy Link</button>
-          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={sum()!.enabled} on:click={() => void toggle()}>
-            <span class="af-box" classList={{ on: sum()!.enabled }}>{sum()!.enabled ? "✓" : ""}</span>Auto-Fix
+          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} on:click={() => void toggle(current()!)}>
+            <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
           </button>
           <Show when={current()!.mr.added}><button type="button" class="af-item" role="menuitem" data-testid="autofix-remove" on:click={() => void remove(current()!)}>Stop watching</button></Show>
         </div>

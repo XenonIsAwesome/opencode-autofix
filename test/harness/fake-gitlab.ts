@@ -15,7 +15,10 @@ export function startFakeGitLab(w: FakeWorld, port = 0) {
   const server = Bun.serve({
     port,
     async fetch(req) {
-      const u = new URL(req.url); const p = u.pathname.replace("/api/v4", "");
+      const u = new URL(req.url); let p = u.pathname.replace("/api/v4", "");
+      // Any other merge request number behaves like a copy of the first one (own title and branch), so a session can hold several.
+      const other = /^\/projects\/1\/merge_requests\/(\d+)(\/.*)?$/.exec(p); const extra = other && Number(other[1]) !== w.mr.iid ? Number(other[1]) : undefined;
+      if (extra !== undefined && other) p = `/projects/1/merge_requests/${w.mr.iid}${other[2] ?? ""}`;
       w.calls.push(`${req.method} ${p}`);
       if (w.fault) { (w.faultHits ??= []).push(Date.now()); return new Response("{}", { status: w.fault.status, headers: w.fault.retryAfter ? { "retry-after": String(w.fault.retryAfter) } : {} }); }
       const j = (o: any) => Response.json(o);
@@ -24,7 +27,7 @@ export function startFakeGitLab(w: FakeWorld, port = 0) {
       if (p === "/user") return j({ id: 1, username: "bot" });
       if (p === "/projects/g%2Fp") return j({ id: 1 });
       if (p === "/projects/1/merge_requests") return j([w.mr]);
-      if (p === "/projects/1/merge_requests/7") return j(w.mr);
+      if (p === "/projects/1/merge_requests/7") return j(extra === undefined ? w.mr : { ...w.mr, iid: extra, title: `${w.mr.title} (copy ${extra})`, source_branch: `other-${extra}`, web_url: w.mr.web_url.replace(/\/7$/, `/${extra}`) });
       if (p === "/projects/1/merge_requests/7/approvals") return j({ approved: false });
       if (p === "/projects/1/merge_requests/7/diffs") return j(w.diffs);
       if (p === "/projects/1/merge_requests/7/pipelines") return j(w.pipelines);
