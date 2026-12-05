@@ -74,10 +74,13 @@ export const CSS = `
 .af-rc-ico{display:none;place-items:center;width:20px;height:20px;border-radius:50%;background:rgba(127,127,127,.25);color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
 .af-rc-collapsed .af-rc-ico{display:grid}
 .af-rc-collapsed .af-rc-ini{display:none}
-/* A folded thread in the review window is a bar across the whole diff, like GitHub's: the picture (or a comment icon) sits at its left edge, where the line numbers are. */
-[data-af-custom] .af-rc-collapsed{margin:0;border-left:none;border-right:none;border-radius:0}
-[data-af-custom] .af-rc-collapsed .af-rc-head{padding:5px 12px 5px 14px;background:transparent}
-[data-af-custom] .af-rc-collapsed .af-rc-av,[data-af-custom] .af-rc-collapsed .af-rc-ico{order:-1}
+/* A folded thread in the review window takes no room in the code: only its marker (the author's picture, or a comment icon) stays, in the gutter at the left edge of the commented line. */
+.af-rc-mark{display:none}
+[data-af-custom] .af-rc-collapsed{height:0;margin:0;border:none;background:transparent;overflow:visible;position:relative}
+[data-af-custom] .af-rc-collapsed .af-rc-note{display:none}
+[data-af-custom] .af-rc-collapsed .af-rc-mark{all:unset;display:grid;place-items:center;position:absolute;left:3px;top:-23px;width:18px;height:18px;border-radius:50%;cursor:pointer;overflow:hidden;box-sizing:border-box;background:var(--af-bg,#fff);color:var(--af-weak,#6e7781);box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px rgba(127,127,127,.45);z-index:6}
+[data-af-custom] .af-rc-collapsed .af-rc-mark:hover{box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px #4493f8}
+.af-rc-mark img{width:100%;height:100%;object-fit:cover;display:block}
 [data-annotation-slot]:has(.af-rc-collapsed){padding:0!important}
 [data-af-custom]>[data-component="line-comment-v2"]{display:none!important}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
@@ -132,6 +135,14 @@ export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: stri
     btn.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); open(n.url); });
     head.append(btn); note.append(head, el(doc, "div", "af-rc-body", n.body)); card.append(note);
   });
+  // The marker of a folded thread (see the CSS): the first author's picture, else a comment icon; it unfolds the thread.
+  const first = t.notes[0]; const lines = lineRange(t.line, t.endLine);
+  const mark = el(doc, "button", "af-rc-mark") as HTMLButtonElement; mark.type = "button"; mark.setAttribute("data-testid", "autofix-thread-marker");
+  mark.title = `${first ? authorLabel(first).name : "Comment"}${lines ? ` \u00B7 ${lines}` : ""}${t.resolved ? " (resolved)" : ""}`; mark.setAttribute("aria-label", `Show comment${t.resolved ? " (resolved)" : ""}`);
+  const glyph = () => { const s = el(doc, "span", "af-rc-glyph"); s.innerHTML = COMMENT_SVG; return s; };
+  if (first?.avatarUrl) { const img = doc.createElement("img"); img.src = first.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer"; img.onerror = () => img.replaceWith(glyph()); mark.append(img); } else mark.append(glyph());
+  mark.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); collapse.set(t.id, false); paint(false); });
+  card.prepend(mark);
   paint(collapse.isCollapsed(t));
   return card;
 }
