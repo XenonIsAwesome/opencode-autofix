@@ -227,6 +227,23 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     expect(v.ci).toBe("running-failing");
     expect(delivered).toHaveLength(0);
   });
+  test("the comment count is the number of unresolved threads", async () => {
+    const w = world(); w.cr.commentCount = 5;
+    const note = (n: number) => ({ id: n, author: "a", body: "x", updatedAt: "", isSelf: false });
+    w.threads = [
+      { id: "T1", resolvable: true, resolved: false, notes: [note(1)] }, // counts
+      { id: "T2", resolvable: true, resolved: true, notes: [note(2)] }, // resolved
+      { id: "T3", resolvable: false, resolved: false, notes: [note(3)] }, // a plain comment, nothing to resolve
+      { id: "T4", resolvable: true, resolved: false, notes: [note(4), note(5)] }, // counts once, however many notes
+    ];
+    const { c } = make(w);
+    c.attach("s1", "/x"); c.view("s1"); // a UI looking keeps the display-only poll going
+    await (c as any).tick((c as any).s.get("s1"));
+    expect(c.view("s1").mr?.comments).toBe(2);
+    w.threads[0].resolved = true; w.cr.updatedAt = "u2"; // resolving one changes the MR: counted again
+    await (c as any).tick((c as any).s.get("s1"));
+    expect(c.view("s1").mr?.comments).toBe(1);
+  });
   test("the CI indicator follows the pipeline of the MR, not only of the head commit", async () => {
     // Merged-results pipelines run on the merge ref, so no pipeline has the branch head sha (h1); an older commit's pipeline is stale.
     const MR = "refs/merge-requests/56/merge";

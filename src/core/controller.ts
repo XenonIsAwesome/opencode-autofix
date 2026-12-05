@@ -64,7 +64,7 @@ interface Sess {
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
   extras: Sess[]; extrasRestored?: boolean; /** saved added MRs that are not back yet (not ended): kept in the saved list and retried */ unrestored?: SavedMr[]; retrying?: boolean; restoreNotified?: boolean; restoreTries?: Map<string, number>; /** numbers of added merge requests being set up right now (reserved before the first await) */ adding?: Set<string>; /** set on an added merge request: the session's own unit */ owner?: Sess; pinnedRepo?: RepoRef; /** who added this merge request (only on an added one): the agent may not remove what the user added */ addedBy?: "user" | "agent";
-  jobs?: Job[]; jobsKey?: string; cid?: CiDetail;
+  jobs?: Job[]; jobsKey?: string; cid?: CiDetail; /** unresolved review threads (the comment count); `key` says which state of the MR it was counted for */ unres?: { key: string; at: number; n: number };
   ci?: { state: CiState; label: string }; stats?: { sha: string; additions: number; deletions: number }; viewedAt?: number; lastEmit?: string;
 }
 
@@ -434,7 +434,7 @@ export class Controller {
     if (!res.ok || res.branchKey === s.branchKey) return;
     this.d.host.log("info", `branch changed: ${s.branchKey} -> ${res.branchKey}`);
     if (s.mrKey) this.d.lock?.release(s.mrKey);
-    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined; s.jobs = undefined; s.jobsKey = undefined; s.cid = undefined;
+    s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined; s.jobs = undefined; s.jobsKey = undefined; s.cid = undefined; s.unres = undefined;
     const want = this.wants(s.id, res.branchKey);
     if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
     else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
@@ -472,6 +472,11 @@ export class Controller {
     if (!head) { s.jobs = undefined; s.jobsKey = undefined; }
     s.ci = deriveCi(head, jobs, this.d.now!());
     s.cid = ciDetail(head, jobs);
+    // The comment count is the number of unresolved threads. The thread list is read again when the MR changed (or its comment count did), and at least once a minute, as a resolved thread does not always touch `updated_at`.
+    const ukey = `${cr.updatedAt}|${cr.commentCount}`;
+    if (!s.unres || s.unres.key !== ukey || this.d.now!() - s.unres.at > 60_000) {
+      try { s.unres = { key: ukey, at: this.d.now!(), n: (await p.listThreads(cr.repo, cr.number)).filter((t) => t.resolvable && !t.resolved).length }; } catch (e) { this.d.host.log("debug", `thread count failed: ${e}`); }
+    }
     if (p.diffStats && s.stats?.sha !== cr.headSha) {
       try { const st = await p.diffStats(cr.repo, cr.number); if (st) s.stats = { sha: cr.headSha, ...st }; } catch (e) { this.d.host.log("debug", `diff stats failed: ${e}`); }
     }
@@ -574,7 +579,7 @@ export class Controller {
   private entry(u: Sess): MrEntry | undefined {
     const cr = u.cr; if (!cr) return undefined;
     const root = this.root(u);
-    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions, comments: cr.commentCount }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
+    return { mr: { number: cr.number, ref: this.refOf(root, u), ...(this.bare(root, u) ? {} : { project: cr.repo.path }), added: !!u.owner, title: cr.title, url: cr.url, state: cr.state, additions: u.stats?.additions, deletions: u.stats?.deletions, comments: u.unres?.n }, ci: u.ci?.state ?? "unknown", ciLabel: u.ci?.label ?? "no pipeline", ciDetail: u.cid };
   }
   private summarize(s: Sess): Summary {
     const own = this.entry(s);
@@ -616,7 +621,7 @@ export class Controller {
     const root = this.sess(id);
     const s = mr === undefined ? root : this.find(root, mr);
     if (!s?.cr || !s.res) throw new Error("no such merge request in this session.");
-    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
+    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, resolvable: t.resolvable, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
   }
   async jobLog(id: string, jobId: number, lines: number, mr?: number | string) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
   async reply(id: string, threadId: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }

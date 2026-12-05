@@ -54,11 +54,13 @@ export function hostComment(t: ReviewThread): string {
   const body = t.notes.map((n) => `@${n.author}: ${n.body}`).join("\n\n");
   return t.notes[0]?.url ? `${body}\n\n${t.notes[0].url}` : body;
 }
+/** The threads still open (what the comment count counts): a resolvable thread that is not resolved. */
+export const unresolved = (threads: ReviewThread[]) => threads.filter((t) => t.resolvable === true && !t.resolved);
 /** The threads the review window can show: those on a line of a file. */
 export const onLines = (threads: ReviewThread[]) => threads.filter((t) => t.file && t.line !== undefined);
 
 export interface ReviewNote { id: number; author: string; body: string; updatedAt: string; url: string }
-export interface ReviewThread { id: string; resolved: boolean; file?: string; line?: number; endLine?: number; notes: ReviewNote[] }
+export interface ReviewThread { id: string; resolved: boolean; resolvable?: boolean; file?: string; line?: number; endLine?: number; notes: ReviewNote[] }
 
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);
 

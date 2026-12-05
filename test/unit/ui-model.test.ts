@@ -72,3 +72,9 @@ describe("review window comments", () => {
     expect(onLines([t, { ...t, id: "T2", file: undefined }, { ...t, id: "T3", line: undefined }]).map((x) => x.id)).toEqual(["T1"]);
   });
 });
+
+import { unresolved } from "../../src/ui/model";
+test("unresolved keeps open resolvable threads only", () => {
+  const t = (id: string, resolvable: boolean, resolved: boolean) => ({ id, resolvable, resolved, notes: [] });
+  expect(unresolved([t("a", true, false), t("b", true, true), t("c", false, false)]).map((x) => x.id)).toEqual(["a"]);
+});

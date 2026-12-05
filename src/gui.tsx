@@ -8,7 +8,7 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -204,8 +204,8 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
     if (review()?.mr === mr) { setReview(undefined); return; }
     try {
       const r = await call("threads", { sessionID: id, ref: mr });
-      setReviewErr(undefined); setReview({ mr, threads: r.threads ?? [] });
-      toReview(mr, r.threads ?? []);
+      const openThreads = unresolved(r.threads ?? []); setReviewErr(undefined); setReview({ mr, threads: openThreads });
+      toReview(mr, openThreads);
     } catch (e: any) { setReviewErr(String(e?.message ?? e?.type ?? e)); setReview({ mr, threads: [] }); }
   };
   const current = () => { const p = pop(); return p ? entriesOf(sum()).find((e) => mrRef(e.mr) === p.mr) : undefined; };
@@ -255,9 +255,9 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
       </div>
       <Show when={review()}>
         <div class="af-review" data-testid="autofix-review" on:click={(e: MouseEvent) => e.stopPropagation()}>
-          <div class="af-rhead"><span>Comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
+          <div class="af-rhead"><span>Unresolved comments</span><button type="button" class="af-iconbtn" aria-label="Close comments" on:click={() => setReview(undefined)}>×</button></div>
           <Show when={reviewErr()}><div class="af-err">{reviewErr()}</div></Show>
-          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No comments.</div></Show>
+          <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No unresolved comments.</div></Show>
           <For each={review()!.threads}>{(t) => (
             <div class="af-thread" data-testid="autofix-thread">
               <For each={t.notes}>{(n, i) => (

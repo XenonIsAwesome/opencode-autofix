@@ -13,12 +13,12 @@ const { createPlugin } = await import("../../../src/host/opencode");
 
 const w = newWorld();
 w.mr.title = "Browser extension: add popup, autofix settings and review comments";
-w.mr.user_notes_count = 1;
+w.mr.user_notes_count = 3;
 w.pipelines = [{ id: 5, sha: "sha1", status: "failed", web_url: "http://gitlab.example/p/5" }];
 w.jobs[5] = [{ id: 50, name: "unit", stage: "test", web_url: "http://gitlab.example/j/50", allow_failure: false, status: "failed" }];
 w.traces[50] = "FAIL";
 w.diffs = [{ new_path: "a.ts", diff: "@@ -1,2 +1,3 @@\n" + Array.from({ length: 370 }, () => "+x").join("\n") + "\n" + Array.from({ length: 47 }, () => "-y").join("\n") + "\n" }];
-w.discussions = [{ id: "T1", notes: [{ id: 501, body: "test", author: { username: "XenonIsAwesome" }, updated_at: "2026-01-01T00:00:00Z", resolvable: true, resolved: false, system: false, position: { new_path: "src/popup.ts", new_line: 4, line_range: { start: { new_line: 4 }, end: { new_line: 8 } } } }] }];
+w.discussions = [{ id: "T1", notes: [{ id: 501, body: "test", author: { username: "XenonIsAwesome" }, updated_at: "2026-01-01T00:00:00Z", resolvable: true, resolved: false, system: false, position: { new_path: "src/popup.ts", new_line: 4, line_range: { start: { new_line: 4 }, end: { new_line: 8 } } } }] }, { id: "T2", notes: [{ id: 502, body: "done already", author: { username: "x" }, updated_at: "2026-01-01T00:00:00Z", resolvable: true, resolved: true, system: false, position: { new_path: "src/popup.ts", new_line: 2 } }] }, { id: "T3", notes: [{ id: 503, body: "general remark", author: { username: "y" }, updated_at: "2026-01-01T00:00:00Z", resolvable: false, resolved: false, system: false }] }];
 const gl = startFakeGitLab(w, 0);
 
 const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
