@@ -78,7 +78,7 @@ export const CSS = `
 .af-rc-mark{display:none}
 [data-af-custom] .af-rc-collapsed{height:0;margin:0;border:none;background:transparent;overflow:visible;position:relative}
 [data-af-custom] .af-rc-collapsed .af-rc-note{display:none}
-[data-af-custom] .af-rc-collapsed .af-rc-mark{all:unset;display:grid;place-items:center;position:absolute;left:3px;top:-23px;width:18px;height:18px;border-radius:50%;cursor:pointer;overflow:hidden;box-sizing:border-box;background:var(--af-bg,#fff);color:var(--af-weak,#6e7781);box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px rgba(127,127,127,.45);z-index:6}
+[data-af-custom] .af-rc-collapsed .af-rc-mark{all:unset;display:grid;place-items:center;position:absolute;left:var(--af-mark-left,3px);top:var(--af-mark-top,-20px);width:16px;height:16px;border-radius:50%;cursor:pointer;overflow:hidden;box-sizing:border-box;background:var(--af-bg,#fff);color:var(--af-weak,#6e7781);box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px rgba(127,127,127,.45);z-index:6}
 [data-af-custom] .af-rc-collapsed .af-rc-mark:hover{box-shadow:0 0 0 1.5px var(--af-bg,#fff),0 0 0 2.5px #4493f8}
 .af-rc-mark img{width:100%;height:100%;object-fit:cover;display:block}
 [data-annotation-slot]:has(.af-rc-collapsed){padding:0!important}
@@ -96,7 +96,9 @@ div:has(> [data-component="line-comment-v2"]),div:has(> div > [data-component="l
 [data-component="line-comment-v2"],[data-slot="line-comment-v2-shell"],[data-slot="line-comment-v2-column"],[data-slot="line-comment-v2-text"]{width:100%!important;max-width:none!important;box-sizing:border-box!important}
 `;
 export const SHADOW_CSS = `
-code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:5!important}
+code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:30!important}
+[data-line-annotation]{overflow:visible!important;z-index:30!important}
+[data-annotation-content]{isolation:auto!important;overflow:visible!important}
 `;
 const COMMENT_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>';
 const EXT_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>';
@@ -146,12 +148,25 @@ export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: stri
   paint(collapse.isCollapsed(t));
   return card;
 }
+/**
+ * Puts the marker of a folded thread at the left edge of the diff, vertically on the last row of the commented line. In a split view the annotation is stretched to the diff's
+ * left edge, in a unified one it sits in the code column, so where the edge is relative to the card is measured (and again whenever the diff changes).
+ */
+function placeMarker(w: HTMLElement, card: HTMLElement) {
+  try {
+    const host = w.closest("diffs-container") as HTMLElement | null; if (!host) return;
+    const left = host.getBoundingClientRect().left - card.getBoundingClientRect().left;
+    const cs = getComputedStyle(host); const row = Number.parseFloat(cs.lineHeight) || (Number.parseFloat(cs.fontSize) || 14) * 1.5;
+    card.style.setProperty("--af-mark-left", `${Math.round(left + 3)}px`);
+    card.style.setProperty("--af-mark-top", `${Math.round(-row / 2 - 8)}px`);
+  } catch { /* the defaults of the marker stay */ }
+}
 /** Puts the plugin's card into every host comment box that was made from a GitLab thread, and hides the host's own box. */
 function decorateComments(doc: Document, open: (url: string) => void) {
   for (const w of Array.from(doc.querySelectorAll("[data-comment-id]")) as HTMLElement[]) {
     const t = threadOf.get(w.getAttribute("data-comment-id") ?? ""); if (!t) continue;
-    const shown = w.querySelector(":scope > .af-rc");
-    if (shown && shown.getAttribute("data-resolved") === String(t.resolved)) continue;
+    const shown = w.querySelector(":scope > .af-rc") as HTMLElement | null;
+    if (shown && shown.getAttribute("data-resolved") === String(t.resolved)) { placeMarker(w, shown); continue; }
     shown?.remove(); // the thread was resolved (or reopened) since the card was drawn
     const card = buildThreadCard(doc, t, open);
     // Colours come from the host's own comment box, so the card fits whatever theme is on.
@@ -161,7 +176,7 @@ function decorateComments(doc: Document, open: (url: string) => void) {
       if (bg && bg !== "rgba(0, 0, 0, 0)") card.style.setProperty("--af-bg", bg);
       if (fg) { card.style.setProperty("--af-fg", fg); card.style.setProperty("--af-weak", `color-mix(in srgb, ${fg} 55%, transparent)`); }
     } catch { /* the defaults of the card stay */ }
-    w.setAttribute("data-af-custom", ""); w.append(card);
+    w.setAttribute("data-af-custom", ""); w.append(card); placeMarker(w, card);
   }
 }
 
