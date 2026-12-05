@@ -71,6 +71,14 @@ export const CSS = `
 .af-rc-badge{flex:none;font-size:11px;padding:0 6px;border-radius:9px;color:#3fb950;border:1px solid rgba(63,185,80,.5)}
 .af-rc-collapsed .af-rc-head{border-bottom:none}
 .af-rc-collapsed .af-rc-body,.af-rc-collapsed .af-rc-note+.af-rc-note{display:none}
+.af-rc-ico{display:none;place-items:center;width:20px;height:20px;border-radius:50%;background:rgba(127,127,127,.25);color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
+.af-rc-collapsed .af-rc-ico{display:grid}
+.af-rc-collapsed .af-rc-ini{display:none}
+/* A folded thread in the review window is a bar across the whole diff, like GitHub's: the picture (or a comment icon) sits at its left edge, where the line numbers are. */
+[data-af-custom] .af-rc-collapsed{margin:0;border-left:none;border-right:none;border-radius:0}
+[data-af-custom] .af-rc-collapsed .af-rc-head{padding:5px 12px 5px 14px;background:transparent}
+[data-af-custom] .af-rc-collapsed .af-rc-av,[data-af-custom] .af-rc-collapsed .af-rc-ico{order:-1}
+[data-annotation-slot]:has(.af-rc-collapsed){padding:0!important}
 [data-af-custom]>[data-component="line-comment-v2"]{display:none!important}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
@@ -87,6 +95,7 @@ div:has(> [data-component="line-comment-v2"]),div:has(> div > [data-component="l
 export const SHADOW_CSS = `
 code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:5!important}
 `;
+const COMMENT_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>';
 const EXT_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>';
 /** Host comment id -> the GitLab thread it was made from. The review window draws its own card for these (see decorateComments). */
 const threadOf = new Map<string, ReviewThread>();
@@ -108,10 +117,11 @@ export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: stri
       head.addEventListener("click", () => { const next = !card.classList.contains("af-rc-collapsed"); collapse.set(t.id, next); paint(next); });
     }
     const initials = el(doc, "span", "af-rc-av af-rc-ini", who.initials);
+    const icon = el(doc, "span", "af-rc-ico"); icon.innerHTML = COMMENT_SVG; // shown instead of the initials while the thread is folded
     if (n.avatarUrl) {
       const img = doc.createElement("img"); img.className = "af-rc-av"; img.src = n.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer";
-      img.onerror = () => img.replaceWith(initials); head.append(img);
-    } else head.append(initials);
+      img.onerror = () => img.replaceWith(initials, icon); head.append(img);
+    } else head.append(initials, icon);
     head.append(el(doc, "span", "af-rc-name", who.name));
     if (who.user) head.append(el(doc, "span", "af-rc-user", who.user));
     const lines = i === 0 ? lineRange(t.line, t.endLine) : "";
@@ -195,7 +205,7 @@ const CommentIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="
 /** A user's picture; the initials in a circle when there is none or it cannot be loaded (e.g. a GitLab that needs a sign-in for pictures). */
 function Avatar(props: { url?: string; initials: string }) {
   const [failed, setFailed] = createSignal(false);
-  return <Show when={props.url && !failed()} fallback={<span class="af-rc-av af-rc-ini">{props.initials}</span>}><img class="af-rc-av" src={props.url} alt="" referrerpolicy="no-referrer" on:error={() => setFailed(true)} /></Show>;
+  return <Show when={props.url && !failed()} fallback={<><span class="af-rc-av af-rc-ini">{props.initials}</span><span class="af-rc-ico"><CommentIcon /></span></>}><img class="af-rc-av" src={props.url} alt="" referrerpolicy="no-referrer" on:error={() => setFailed(true)} /></Show>;
 }
 /** One comment thread in the panel list: picture, name, open button and text per note; the head of the first note folds the thread (resolved ones start folded). */
 function ThreadCard(props: { t: ReviewThread; open: (url: string) => void }) {
