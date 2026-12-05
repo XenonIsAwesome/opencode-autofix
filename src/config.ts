@@ -9,13 +9,13 @@ export interface Config {
   polling: { fastSeconds: number; idleSeconds: number; maxBackoffSeconds: number };
   autofix: { maxAttempts: number; logTailLines: number; /** autofix starts on for a branch the user has not chosen for yet */ defaultEnabled: boolean };
   /** Projects the agent may add merge requests from besides the session's own: exact paths, or `group/*` for a group and its subgroups. */
-  watch: { allowedProjects: string[] };
+  watch: { allowedProjects: string[]; /** the agent may add a merge request of any project of the host when it passes the merge request's web address (default true; false limits it to `allowedProjects` for addresses as well) */ agentAddressAnyProject: boolean };
 }
 export const DEFAULT_CONFIG: Config = {
   hosts: {},
   polling: { fastSeconds: 10, idleSeconds: 60, maxBackoffSeconds: 300 },
   autofix: { maxAttempts: 3, logTailLines: 200, defaultEnabled: false },
-  watch: { allowedProjects: [] },
+  watch: { allowedProjects: [], agentAddressAnyProject: true },
 };
 
 /** A project path as a forge writes it: segments of letters, digits, `_`, `.` and `-` joined by `/`; no empty segment, and no `.` or `..` segment. */
@@ -66,6 +66,7 @@ export function validateConfig(raw: unknown, errors: string[] = []): Config {
   } else if (raw.autofix !== undefined) errors.push("autofix must be an object");
   if (isObj(raw.watch)) {
     const a = raw.watch.allowedProjects;
+    if (typeof raw.watch.agentAddressAnyProject === "boolean") out.watch.agentAddressAnyProject = raw.watch.agentAddressAnyProject; else if (raw.watch.agentAddressAnyProject !== undefined) errors.push("watch.agentAddressAnyProject must be true or false");
     if (Array.isArray(a) && a.every((x) => typeof x === "string" && x.trim())) out.watch.allowedProjects = a.map((x: string) => x.trim()); else if (a !== undefined) errors.push("watch.allowedProjects must be an array of project paths (or group/*)");
   } else if (raw.watch !== undefined) errors.push("watch must be an object");
   return out;

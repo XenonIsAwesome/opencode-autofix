@@ -58,7 +58,7 @@ export function createPlugin() {
         },
         resolve: makeResolver({ getConfig: () => cfg().config, exec: defaultExec, env: process.env, store, tokens, log: write }),
         persist: makePersist(store), lock: makeLock(dir),
-        defaultEnabled, allowProject: (path) => projectAllowed(cfg().config.watch.allowedProjects, path),
+        defaultEnabled, allowProject: (path) => projectAllowed(cfg().config.watch.allowedProjects, path), agentAddressAnyProject: () => cfg().config.watch.agentAddressAnyProject,
         onChange: (sessionID, summary) => { void rpcReg?.events.emit("changed", json({ sessionID, summary })).catch(() => {}); },
         poll: cfg().config.polling, maxAttempts: cfg().config.autofix.maxAttempts, logTailLines: cfg().config.autofix.logTailLines,
       });

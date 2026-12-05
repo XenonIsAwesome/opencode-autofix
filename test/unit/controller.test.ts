@@ -235,6 +235,17 @@ describe("sidebar view (summary, view-only polling, change notifications)", () =
     const t = await c.threads("s1");
     expect(t[0]!.notes.map((n) => n.body)).toEqual(["Fixed it.", "second"]);
   });
+  test("a failing thread list is not asked for again on every poll, but once a minute", async () => {
+    const w = world(); let asked = 0; let t = 1_000_000;
+    (w.provider as any).listThreads = async () => { asked++; throw new Error("429"); };
+    const { c } = make(w, { now: () => t });
+    c.attach("s1", "/x"); c.view("s1");
+    const u = () => (c as any).s.get("s1");
+    for (let i = 0; i < 4; i++) { await (c as any).tick(u()); t += 10_000; } // four polls within 40 s
+    expect(asked).toBe(1);
+    t += 30_000; await (c as any).tick(u()); // a minute after the failure
+    expect(asked).toBe(2);
+  });
   test("the comment count is the number of unresolved threads", async () => {
     const w = world(); w.cr.commentCount = 5;
     const note = (n: number) => ({ id: n, author: "a", body: "x", updatedAt: "", isSelf: false });
@@ -618,6 +629,35 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       await c.enable("s1"); expect(on()).toEqual({ "56": true, "99": true }); // all back on
       void w;
     });
+    test("an old save without a state follows the session, whenever the session is switched on", async () => {
+      const toggles: any = { "s1|fix": true }; const saved: any = { s1: [{ path: "g/p", number: 99, by: "agent" }] };
+      const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; }, getToggle: (s: string, b: string) => !!toggles[`${s}|${b}`], hasToggle: (s: string, b: string) => `${s}|${b}` in toggles, setToggle: (s: string, b: string, on: boolean) => { toggles[`${s}|${b}`] = on; } };
+      const state = (c: any) => Object.fromEntries(c.view("s1").mrs!.map((e: any) => [e.mr.ref, e.mr.enabled]));
+      // the session is switched on first, the saved merge request comes back afterwards
+      const a = two(); (a.c as any).d.persist = { ...(a.c as any).d.persist, ...persist };
+      a.c.attach("s1", "/x"); await a.c.enable("s1"); await a.c.restore("s1");
+      expect(state(a.c)).toEqual({ "56": true, "99": true });
+      // the normal order: restored while the session is still off, switched on by restore()
+      const b = two(); (b.c as any).d.persist = { ...(b.c as any).d.persist, ...persist };
+      b.c.attach("s1", "/x"); await b.c.restore("s1");
+      expect(state(b.c)).toEqual({ "56": true, "99": true });
+      // it comes back late (the forge failed at first): the session is on by then
+      const c2 = two(); (c2.c as any).d.persist = { ...(c2.c as any).d.persist, ...persist };
+      const get = (c2.w.provider as any).getChangeRequest; let down = true;
+      (c2.w.provider as any).getChangeRequest = async (r: any, n: number) => { if (n === 99 && down) throw new Error("502"); return get(r, n); };
+      c2.c.attach("s1", "/x"); await c2.c.restore("s1"); expect((c2.c as any).s.get("s1").unrestored).toHaveLength(1);
+      down = false; await c2.c.enable("s1"); await new Promise((r) => setTimeout(r, 30)); // enable() retries the saved ones in the background
+      expect(state(c2.c)).toEqual({ "56": true, "99": true });
+    });
+    test("switching a merge request to the state it is already in does nothing", async () => {
+      const { c, notes } = two();
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      const quiet = () => { const n = notes.length; return () => notes.length === n; };
+      let same = quiet(); c.disable("s1", undefined, { ref: 99 }); expect(same()).toBe(false); // a real change tells the user
+      same = quiet(); c.disable("s1", undefined, { ref: 99 }); expect(same()).toBe(true); // off already
+      await c.enable("s1", { ref: 99 }); same = quiet(); await c.enable("s1", { ref: 99 }); expect(same()).toBe(true); // on already
+      same = quiet(); await c.enable("s1", { ref: 56 }); expect(same()).toBe(true); // the branch's own, on already
+    });
     test("each merge request comes back after a restart in the state it was left in", async () => {
       const saved: any = {}; const toggles: any = {};
       const persist = { getExtras: (s: string) => saved[s] ?? [], setExtras: (s: string, x: any) => { saved[s] = x; }, getToggle: (s: string, b: string) => !!toggles[`${s}|${b}`], hasToggle: (s: string, b: string) => `${s}|${b}` in toggles, setToggle: (s: string, b: string, on: boolean) => { toggles[`${s}|${b}`] = on; } };
@@ -679,6 +719,15 @@ describe("merge requests of other projects", () => {
     p.postComment = async (r: any, n: number, b: string) => { w.posted.push(`${r.path}!${n}:${b}`); };
     return { w, ...make(w, over) };
   }
+  test("watch.agentAddressAnyProject: false limits an address to the same projects as a reference; the user is never limited", async () => {
+    const { w, c } = cross({ agentAddressAnyProject: () => false });
+    (w.provider as any).parseChangeRequestUrl = (u: string) => { const m = /^http:\/\/x\/(.+?)\/-\/merge_requests\/(\d+)/.exec(u); return m ? { path: m[1], number: Number(m[2]) } : undefined; };
+    c.attach("s1", "/x"); await c.enable("s1");
+    await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("watch.agentAddressAnyProject is off");
+    expect(c.view("s1").mrs).toBeUndefined();
+    const r = await c.track("s1", "http://x/x/other/-/merge_requests/7", "user");
+    expect(r).toMatchObject({ number: 7, project: "x/other" });
+  });
   test("an address the agent cannot add says why: another host, another project, a project that does not exist", async () => {
     const { w, c } = cross();
     const p = w.provider as any;
