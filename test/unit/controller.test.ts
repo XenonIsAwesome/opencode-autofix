@@ -608,6 +608,23 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       expect(saved.s1 ?? []).toEqual([]); // ... and from what is saved
       expect(() => c.untrack("s1", 99)).toThrow("not one of");
     });
+    test("an added MR that is off is dropped once it is merged", async () => {
+      const { w, c, notes } = two();
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      c.disable("s1", undefined, { ref: 99 });
+      c.view("s1"); // someone is looking: display polling runs for the off MR
+      w.other.state = "merged"; w.other.updatedAt = "ou2";
+      await (c as any).tick((c as any).s.get("s1").extras[0]);
+      expect(c.view("s1").mrs).toBeUndefined();
+      expect(notes.some((n) => n.includes("merged"))).toBe(true);
+    });
+    test("the branch's own MR merging leaves the added open MRs watched", async () => {
+      const { w, c } = two();
+      c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
+      w.cr.state = "merged"; w.cr.updatedAt = "u9"; await c.pollNow("s1");
+      const on = Object.fromEntries(c.view("s1").mrs!.map((e) => [e.mr.ref, e.mr.enabled]));
+      expect(on["99"]).toBe(true); expect(on["56"]).toBe(false);
+    });
     test("autofix is switched on and off for each merge request by itself", async () => {
       const { w, c, notes } = two();
       c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);

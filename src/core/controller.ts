@@ -531,6 +531,8 @@ export class Controller {
     const { provider } = s.res;
     const cr = await provider.getChangeRequest(s.cr.repo, s.cr.number);
     s.cr = cr; s.errors = 0; s.retryAfter = undefined; s.lastPollOk = this.d.now!();
+    // An added MR that is off is dropped too once it is merged or closed (an on one is dropped through its event).
+    if (s.owner && cr.state !== "open") { this.dropEnded(s, `MR ${this.refOf(s.owner, s) ?? `!${cr.number}`} was ${cr.state}, so it is no longer watched.`); return; }
     const pipes = await provider.listPipelines(cr.repo, cr.number);
     const head = mrPipeline(pipes, cr.headPipelineId, cr.headSha);
     s.pipelineStatus = head?.status; s.pipelineId = head?.id;
@@ -609,12 +611,9 @@ export class Controller {
     if (!s.cr) { s.working = false; return; }
     // Merged or closed: switch off and tell the user; nothing goes to the agent.
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
-    if (done && s.owner) { // an added MR ended: tell the user, drop it from the list and from what is saved; the session keeps going
-      const o = s.owner; this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off";
-      o.extras.splice(o.extras.indexOf(s), 1); this.saveExtras(o); s.working = false;
-      this.d.host.notify(s.id, "warning", (done as any).text); this.emit(o); return;
-    }
-    if (done) { s.working = false; this.persistMr(s); this.disable(s.id, (done as any).text); this.d.host.notify(s.id, "warning", (done as any).text); return; }
+    if (done && s.owner) { s.working = false; this.dropEnded(s, (done as any).text); return; }
+    // The branch's own MR ended: only it is switched off; the added merge requests that are still open keep being watched.
+    if (done) { s.working = false; this.persistMr(s); this.disable(s.id, (done as any).text, { extras: false }); this.d.host.notify(s.id, "warning", (done as any).text); return; }
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;
     if (failed) {
@@ -643,6 +642,13 @@ export class Controller {
       s.detail = `delivery to the agent failed: ${String((e as any)?.message ?? e).slice(0, 160)}`;
       if (!s.deliveryWarned) { s.deliveryWarned = true; this.d.host.notify(s.id, "error", `Autofix could not deliver an event to the agent (${s.detail}). See /autofix status.`); }
     }
+  }
+  /** An added MR ended (merged or closed): tell the user, stop watching it, drop it from the list and from what is saved; the session keeps going. */
+  private dropEnded(s: Sess, text: string) {
+    const o = s.owner; if (!o || !o.extras.includes(s)) return;
+    this.persistMr(s); this.stop(s); s.enabled = false; s.status = "off";
+    o.extras.splice(o.extras.indexOf(s), 1); this.saveExtras(o);
+    this.d.host.notify(o.id, "warning", text); this.emit(o);
   }
   private persistMr(s: Sess, failedNow = false) {
     if (!s.mrKey) return;
