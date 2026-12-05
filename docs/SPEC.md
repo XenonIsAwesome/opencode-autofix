@@ -56,7 +56,7 @@ When autofix is on for an MR, each event below is turned into a message to the a
 | Pipeline passed | One-line notice with pipeline URL | Nothing required. Continues any pending comment work |
 | New comment or unresolved thread from someone else | Author, file and line for diff threads, the whole thread text, the diff hunk | Changes code if asked, replies in the thread, resolves it when fixed. Answers questions without resolving |
 | Merge conflict | Source and target branches, conflicting files if the API gives them | Rebases onto the target, resolves, pushes with `--force-with-lease`, posts a summary |
-| MR merged or closed | Notice | Nothing. The plugin switches autofix off and tells the user |
+| MR merged or closed | Notice | Nothing. The plugin stops watching it and tells the user: the branch's own MR is switched off (the added MRs that are still open keep going), an added MR is dropped from the list |
 | MR approved or approval removed | Notice | Nothing. Informational only |
 
 Pipelines for older commits are stale and must be ignored. Only the MR's current pipeline counts: one that ran on the head commit, or on the MR's merge ref (merged-results pipelines run on a merge commit, not the head). The pipeline GitLab names as the MR's `head_pipeline` wins when it qualifies, else the newest qualifying one. The CI indicator in the sidebar shows the same pipeline. Jobs with `allow_failure: true` do not make a pipeline failed, so they must not trigger a fix on their own.

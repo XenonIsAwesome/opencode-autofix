@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Merged (or closed) merge requests stop being watched by themselves. An added merge request that is merged is dropped from the list and from what is saved even when autofix is off for it (it used to stay listed, merged, until it was switched on), and the branch's own merge request merging now switches off only that one: the added merge requests that are still open keep being watched (it used to switch off the whole session).
 - When the agent adds a merge request by its web address from a project that is not the session's own, a fork's upstream or in `watch.allowedProjects`, you get a warning in the session naming the project (and how to remove it or turn the behaviour off), and it is logged.
 - A session-wide `/autofix on` or `off` (and the agent's `autofix_enable`/`autofix_disable` without an `mr`) now also applies to the saved added merge requests that have not been read back yet, so they come back matching the switch.
 - Review fixes: a failing read of a merge request's threads (the comment count) is retried once a minute at most instead of on every poll; an added merge request restored from an old save (no saved state) now starts when the session is already on, whenever it comes back; switching a merge request to the state it is already in does nothing (no notice, no restart); and switching autofix on or off while the saved merge requests are still being read back no longer erases them from the saved list.
