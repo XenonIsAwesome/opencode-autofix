@@ -286,8 +286,16 @@ export class Controller {
       if (!found) throw new Error(`project ${q[1]} not found (or no access)`);
       repo = found; number = Number(q[2]);
     } else {
+      // Say which of the three things is wrong: not an address of a merge request, another host, or a project the agent may not watch.
+      const parsed = res.provider.parseChangeRequestUrl?.(text);
+      if (res.provider.parseChangeRequestUrl) {
+        if (parsed === undefined) throw new Error(`not a merge request number, group/project!number or the address of a merge request (…/-/merge_requests/N): ${text.slice(0, 120)}`);
+        if (parsed === "other-host") throw new PermanentError(`that merge request is on another GitLab host than this session's (${res.repo.host}): ${text.slice(0, 120)}`);
+        if (!validProjectPath(parsed.path)) throw new PermanentError(`not a valid project path: ${parsed.path.slice(0, 80)}`);
+        if (!allow(parsed.path)) throw new PermanentError(this.refusal(root, res, parsed.path));
+      }
       const found = await res.provider.resolveChangeRequestUrl?.(text, allow);
-      if (!found) throw new Error(`not a merge request number, group/project!number or an address of a merge request ${by === "user" ? "on this GitLab host" : "in a project autofix may watch"}: ${text.slice(0, 120)}`);
+      if (!found) throw new Error(parsed && parsed !== "other-host" ? `project ${parsed.path} not found (or no access)` : `not a merge request number, group/project!number or an address of a merge request ${by === "user" ? "on this GitLab host" : "in a project autofix may watch"}: ${text.slice(0, 120)}`);
       repo = found.repo; number = found.number;
     }
     const unit = await this.addUnit(root, res, repo, number, false, by);
@@ -621,7 +629,7 @@ export class Controller {
     const root = this.sess(id);
     const s = mr === undefined ? root : this.find(root, mr);
     if (!s?.cr || !s.res) throw new Error("no such merge request in this session.");
-    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, resolvable: t.resolvable, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
+    return (await s.res.provider.listThreads(s.cr.repo, s.cr.number)).map((t) => ({ id: t.id, resolved: t.resolved, resolvable: t.resolvable, file: t.file, line: t.line, endLine: t.endLine, notes: t.notes.map((n) => ({ id: n.id, author: n.author, name: n.name, avatarUrl: n.avatarUrl, body: n.body, updatedAt: n.updatedAt, url: `${s.cr!.url}#note_${n.id}` })) }));
   }
   async jobLog(id: string, jobId: number, lines: number, mr?: number | string) { const { p, cr } = this.tool(id, mr); return p.jobLog(cr.repo, jobId, Math.min(Math.max(lines, 1), 5000)); }
   async reply(id: string, threadId: string, body: string, mr?: number | string) { const { p, cr } = this.tool(id, mr); await p.reply(cr.repo, cr.number, threadId, withMarker(body)); }

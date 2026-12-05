@@ -68,7 +68,7 @@ import { hostComment, onLines } from "../../src/ui/model";
 describe("review window comments", () => {
   const t = { id: "T1", resolved: false, file: "src/a.ts", line: 4, endLine: 8, notes: [{ id: 1, author: "x", body: "test", updatedAt: "", url: "http://g/mr#note_1" }, { id: 2, author: "y", body: "ok", updatedAt: "", url: "http://g/mr#note_2" }] };
   test("text and which threads qualify", () => {
-    expect(hostComment(t)).toBe("@x: test\n\n@y: ok\n\nhttp://g/mr#note_1");
+    expect(hostComment(t)).toBe("@x: test\n\n@y: ok");
     expect(onLines([t, { ...t, id: "T2", file: undefined }, { ...t, id: "T3", line: undefined }]).map((x) => x.id)).toEqual(["T1"]);
   });
 });
@@ -77,4 +77,11 @@ import { unresolved } from "../../src/ui/model";
 test("unresolved keeps open resolvable threads only", () => {
   const t = (id: string, resolvable: boolean, resolved: boolean) => ({ id, resolvable, resolved, notes: [] });
   expect(unresolved([t("a", true, false), t("b", true, true), t("c", false, false)]).map((x) => x.id)).toEqual(["a"]);
+});
+
+import { authorLabel } from "../../src/ui/model";
+test("author label", () => {
+  expect(authorLabel({ author: "xenon", name: "Xenon Is Awesome" })).toEqual({ name: "Xenon Is Awesome", user: "@xenon", initials: "XI" });
+  expect(authorLabel({ author: "xenon" })).toEqual({ name: "xenon", initials: "X", user: undefined });
+  expect(authorLabel({ author: "", name: "" }).initials).toBe("?");
 });

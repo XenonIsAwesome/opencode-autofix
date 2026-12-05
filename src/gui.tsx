@@ -8,7 +8,7 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
+import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, hostComment, lineRange, metaParts, mrIcon, mrRef, onLines, unresolved } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -55,13 +55,18 @@ export const CSS = `
 .af-meta .af-cm:hover{background:rgba(127,127,127,.18);color:var(--text-strong,inherit)}
 .af-review{padding:8px 12px;border-top:1px solid rgba(127,127,127,.25)}
 .af-rhead{display:flex;align-items:center;justify-content:space-between;color:var(--text-weak,#8b949e);padding:2px 0 6px}
-.af-thread{border:1px solid rgba(127,127,127,.35);border-radius:10px;margin-bottom:8px;overflow:hidden;font-size:13px}
-.af-note{padding:8px 10px}
-.af-note+.af-note{border-top:1px solid rgba(127,127,127,.2)}
-.af-nhead{display:flex;align-items:center;gap:8px;color:var(--text-weak,#8b949e)}
-.af-nhead .who{color:var(--text-strong,inherit);font-weight:600}
-.af-nhead .sp{flex:1}
-.af-nbody{margin-top:6px;white-space:pre-wrap;word-break:break-word}
+.af-rc{box-sizing:border-box;width:100%;contain:inline-size;border:1px solid rgba(127,127,127,.35);border-radius:10px;background:var(--af-bg,var(--surface-raised-stronger-non-alpha,#fff));color:var(--af-fg,var(--text-strong,inherit));font-family:var(--font-family-sans,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:13px;line-height:1.4;overflow:hidden;text-align:left;white-space:normal;margin-bottom:8px}
+.af-rc-note+.af-rc-note{border-top:1px solid rgba(127,127,127,.25)}
+.af-rc-head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:rgba(127,127,127,.08);border-bottom:1px solid rgba(127,127,127,.2)}
+.af-rc-av{width:20px;height:20px;border-radius:50%;object-fit:cover;flex:none}
+.af-rc-ini{display:grid;place-items:center;font-size:10px;font-weight:600;background:rgba(127,127,127,.3)}
+.af-rc-name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.af-rc-user,.af-rc-lines{color:var(--af-weak,var(--text-weak,#8b949e));white-space:nowrap}
+.af-rc-sp{flex:1}
+.af-rc-open{all:unset;cursor:pointer;display:grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--af-weak,var(--text-weak,#8b949e));flex:none}
+.af-rc-open:hover{background:rgba(127,127,127,.22);color:var(--af-fg,var(--text-strong,inherit))}
+.af-rc-body{padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+[data-af-custom]>[data-component="line-comment-v2"]{display:none!important}
 .af-empty{padding:12px;color:var(--text-weak,#8b949e);font-size:13px}
 `;
 
@@ -77,12 +82,54 @@ div:has(> [data-component="line-comment-v2"]),div:has(> div > [data-component="l
 export const SHADOW_CSS = `
 code[data-additions] [data-line-annotation]{grid-column:1 / -1!important;margin-left:calc(-100% - 2 * var(--diffs-column-number-width, 47px))!important;width:calc(200% + 2 * var(--diffs-column-number-width, 47px))!important;max-width:none!important;box-sizing:border-box!important;position:relative!important;z-index:5!important}
 `;
+const EXT_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>';
+/** Host comment id -> the GitLab thread it was made from. The review window draws its own card for these (see decorateComments). */
+const threadOf = new Map<string, ReviewThread>();
+const el = (doc: Document, tag: string, cls: string, text?: string) => { const e = doc.createElement(tag); e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+/** The card of a thread, drawn by the plugin instead of the host's comment box: per note a head (picture, name, open-on-GitLab button) and the text under it. */
+export function buildThreadCard(doc: Document, t: ReviewThread, open: (url: string) => void): HTMLElement {
+  const card = el(doc, "div", "af-rc"); card.setAttribute("data-testid", "autofix-review-card");
+  t.notes.forEach((n, i) => {
+    const who = authorLabel(n);
+    const note = el(doc, "div", "af-rc-note"); const head = el(doc, "div", "af-rc-head");
+    const initials = el(doc, "span", "af-rc-av af-rc-ini", who.initials);
+    if (n.avatarUrl) {
+      const img = doc.createElement("img"); img.className = "af-rc-av"; img.src = n.avatarUrl; img.alt = ""; img.referrerPolicy = "no-referrer";
+      img.onerror = () => img.replaceWith(initials); head.append(img);
+    } else head.append(initials);
+    head.append(el(doc, "span", "af-rc-name", who.name));
+    if (who.user) head.append(el(doc, "span", "af-rc-user", who.user));
+    const lines = i === 0 ? lineRange(t.line, t.endLine) : "";
+    if (lines) head.append(el(doc, "span", "af-rc-lines", lines));
+    head.append(el(doc, "span", "af-rc-sp"));
+    const btn = el(doc, "button", "af-rc-open") as HTMLButtonElement; btn.type = "button"; btn.title = "Open on GitLab"; btn.setAttribute("aria-label", "Open comment on GitLab"); btn.setAttribute("data-testid", "autofix-comment-open"); btn.innerHTML = EXT_SVG;
+    btn.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); open(n.url); });
+    head.append(btn); note.append(head, el(doc, "div", "af-rc-body", n.body)); card.append(note);
+  });
+  return card;
+}
+/** Puts the plugin's card into every host comment box that was made from a GitLab thread, and hides the host's own box. */
+function decorateComments(doc: Document, open: (url: string) => void) {
+  for (const w of Array.from(doc.querySelectorAll("[data-comment-id]")) as HTMLElement[]) {
+    const t = threadOf.get(w.getAttribute("data-comment-id") ?? ""); if (!t || w.querySelector(":scope > .af-rc")) continue;
+    const card = buildThreadCard(doc, t, open);
+    // Colours come from the host's own comment box, so the card fits whatever theme is on.
+    try {
+      const shell = w.querySelector('[data-slot="line-comment-v2-shell"]') as HTMLElement | null; const text = w.querySelector('[data-slot="line-comment-v2-text"]') as HTMLElement | null;
+      const bg = shell && getComputedStyle(shell).backgroundColor; const fg = text && getComputedStyle(text).color;
+      if (bg && bg !== "rgba(0, 0, 0, 0)") card.style.setProperty("--af-bg", bg);
+      if (fg) { card.style.setProperty("--af-fg", fg); card.style.setProperty("--af-weak", `color-mix(in srgb, ${fg} 55%, transparent)`); }
+    } catch { /* the defaults of the card stay */ }
+    w.setAttribute("data-af-custom", ""); w.append(card);
+  }
+}
+
 /** Adds SHADOW_CSS to the shadow root of every diff now on the page and of those that appear later. Returns what undoes it. */
-export function installReviewStyle(doc: Document = document): () => void {
+export function installReviewStyle(open: (url: string) => void, doc: Document = document): () => void {
   const sheets = new WeakMap<ShadowRoot, CSSStyleSheet | HTMLStyleElement>();
   const watched = new Set<MutationObserver>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const later = () => { if (timer === undefined) timer = setTimeout(() => { timer = undefined; try { patch(doc); } catch { /* a page we cannot read keeps the host's own width */ } }, 100); };
+  const later = () => { if (timer === undefined) timer = setTimeout(() => { timer = undefined; try { patch(doc); } catch { /* a page we cannot read keeps the host's own width */ } try { decorateComments(doc, open); } catch { /* the host's own box stays */ } }, 100); };
   // An adopted style sheet survives the diff re-rendering its root; the observer on the root puts it back should the host replace the list.
   const apply = (sr: ShadowRoot) => {
     let sheet = sheets.get(sr);
@@ -124,6 +171,11 @@ function MrGlyph(props: { state: "open" | "merged" | "closed" }) {
 }
 // An outlined left speech bubble (like the 🗨 glyph): a rounded bubble with the tail at the bottom left.
 const CommentIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2C4.5 2 1.8 4.2 1.8 7c0 1.3.6 2.4 1.5 3.3L2.6 13.6 6 12.1c.6.2 1.3.3 2 .3 3.5 0 6.2-2.2 6.2-5S11.5 2 8 2Z" /></svg>;
+/** A user's picture; the initials in a circle when there is none or it cannot be loaded (e.g. a GitLab that needs a sign-in for pictures). */
+function Avatar(props: { url?: string; initials: string }) {
+  const [failed, setFailed] = createSignal(false);
+  return <Show when={props.url && !failed()} fallback={<span class="af-rc-av af-rc-ini">{props.initials}</span>}><img class="af-rc-av" src={props.url} alt="" referrerpolicy="no-referrer" on:error={() => setFailed(true)} /></Show>;
+}
 const Dots = () => <svg width="14" height="4" viewBox="0 0 14 4" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.5" /><circle cx="7" cy="2" r="1.5" /><circle cx="12" cy="2" r="1.5" /></svg>;
 
 type Pop = { kind: "menu" | "ci"; mr: string; x: number; y: number };
@@ -186,10 +238,11 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
       for (const t of onLines(threads)) {
         first ??= t.file;
         const key = `${props.sessionID}|${mr}|${t.id}|${t.notes.length}`;
-        if (sent.has(key)) continue;
-        sent.add(key);
         const text = hostComment(t); const start = t.line!; const end = t.endLine ?? start;
-        if (!comments.list(t.file).some((c: any) => c.comment === text && c.selection?.start === start)) comments.add({ file: t.file, selection: { start, end, side: "additions" }, comment: text });
+        if (sent.has(key)) { const again = comments.list(t.file).find((c: any) => c.comment === text && c.selection?.start === start); if (again?.id) threadOf.set(String(again.id), t); continue; }
+        sent.add(key);
+        const made = comments.list(t.file).find((c: any) => c.comment === text && c.selection?.start === start) ?? comments.add({ file: t.file, selection: { start, end, side: "additions" }, comment: text });
+        if (made?.id) threadOf.set(String(made.id), t);
       }
       try { ctx.commands?.run?.("review.open"); } catch { /* not a command of this desktop */ }
       const live = ctx.use?.((reviewHost as any).Changes)?.();
@@ -259,19 +312,23 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
           <Show when={reviewErr()}><div class="af-err">{reviewErr()}</div></Show>
           <Show when={!reviewErr() && !review()!.threads.length}><div class="af-pop-row weak">No unresolved comments.</div></Show>
           <For each={review()!.threads}>{(t) => (
-            <div class="af-thread" data-testid="autofix-thread">
-              <For each={t.notes}>{(n, i) => (
-                <div class="af-note">
-                  <div class="af-nhead">
-                    <span class="who">@{n.author}</span>
-                    <Show when={i() === 0 && t.file}><span title={t.file}>{lineRange(t.line, t.endLine) || t.file}</span></Show>
-                    <Show when={i() === 0 && t.resolved}><span>resolved</span></Show>
-                    <span class="sp" />
-                    <button type="button" class="af-iconbtn" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={() => open(n.url)}><ExtIcon /></button>
+            <div class="af-rc" data-testid="autofix-thread">
+              <For each={t.notes}>{(n, i) => {
+                const who = authorLabel(n);
+                return (
+                  <div class="af-rc-note">
+                    <div class="af-rc-head">
+                      <Avatar url={n.avatarUrl} initials={who.initials} />
+                      <span class="af-rc-name">{who.name}</span>
+                      <Show when={who.user}><span class="af-rc-user">{who.user}</span></Show>
+                      <Show when={i() === 0 && lineRange(t.line, t.endLine)}><span class="af-rc-lines" title={t.file}>{lineRange(t.line, t.endLine)}</span></Show>
+                      <span class="af-rc-sp" />
+                      <button type="button" class="af-rc-open" aria-label="Open comment on GitLab" title="Open on GitLab" data-testid="autofix-comment-open" on:click={() => open(n.url)}><ExtIcon /></button>
+                    </div>
+                    <div class="af-rc-body">{n.body}</div>
                   </div>
-                  <div class="af-nbody">{n.body}</div>
-                </div>
-              )}</For>
+                );
+              }}</For>
             </div>
           )}</For>
         </div>
@@ -327,7 +384,7 @@ export function DefaultRow(props: { ctx: any }) {
 export default Plugin.define({
   setup(ctx: any) {
     ctx.add(Style, CSS + REVIEW_CSS);
-    try { const undo = installReviewStyle(); onCleanup(undo); } catch { /* no document to style */ }
+    try { const undo = installReviewStyle((url) => ctx.system.openExternal(url)); onCleanup(undo); } catch { /* no document to style */ }
     // The settings panel: a section on the General page. Hosts without SettingsPage (older desktop) just do not get it; the toggle is also `/autofix default on|off`.
     try {
       const SettingsPage = (host as any).SettingsPage;

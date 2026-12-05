@@ -49,17 +49,22 @@ export function metaParts(m: MrView): { kind: "id" | "additions" | "deletions" |
   if (m.comments !== undefined && m.comments > 0) out.push({ kind: "comments", text: String(m.comments) });
   return out;
 }
-/** The text of a thread as a line comment in the desktop's review window: every note as `@author: text`, then the address of the first note on the forge. */
+/** The text of a thread as a line comment in the desktop's review window (what "Add to prompt" sends): every note as `@author: text`. The card itself is drawn by the plugin. */
 export function hostComment(t: ReviewThread): string {
-  const body = t.notes.map((n) => `@${n.author}: ${n.body}`).join("\n\n");
-  return t.notes[0]?.url ? `${body}\n\n${t.notes[0].url}` : body;
+  return t.notes.map((n) => `@${n.author}: ${n.body}`).join("\n\n");
+}
+/** What a card shows for an author: the display name (else the user name), the user name when it differs, and the letters for a picture-less circle. */
+export function authorLabel(n: { author: string; name?: string }): { name: string; user?: string; initials: string } {
+  const name = n.name?.trim() || n.author || "?";
+  const letters = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => Array.from(w)[0]!.toUpperCase()).join("");
+  return { name, user: n.author && n.author !== name ? `@${n.author}` : undefined, initials: letters || "?" };
 }
 /** The threads still open (what the comment count counts): a resolvable thread that is not resolved. */
 export const unresolved = (threads: ReviewThread[]) => threads.filter((t) => t.resolvable === true && !t.resolved);
 /** The threads the review window can show: those on a line of a file. */
 export const onLines = (threads: ReviewThread[]) => threads.filter((t) => t.file && t.line !== undefined);
 
-export interface ReviewNote { id: number; author: string; body: string; updatedAt: string; url: string }
+export interface ReviewNote { id: number; author: string; name?: string; avatarUrl?: string; body: string; updatedAt: string; url: string }
 export interface ReviewThread { id: string; resolved: boolean; resolvable?: boolean; file?: string; line?: number; endLine?: number; notes: ReviewNote[] }
 
 export const fmtDelta = (n: number | undefined, sign: "+" | "-") => (n === undefined ? "" : `${sign}${n}`);

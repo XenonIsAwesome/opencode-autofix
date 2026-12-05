@@ -21,7 +21,7 @@ export interface ChangeRequest {
 export interface Pipeline { id: number; sha: string; /** git ref the pipeline ran on (GitLab: refs/merge-requests/N/merge for merged-results pipelines) */ ref?: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
 export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
 export interface DiffStats { additions: number; deletions: number }
-export interface ThreadNote { id: number; author: string; body: string; updatedAt: string; isSelf: boolean }
+export interface ThreadNote { id: number; author: string; /** display name, when the forge has one */ name?: string; /** address of the author's picture (http or https), when there is one */ avatarUrl?: string; body: string; updatedAt: string; isSelf: boolean }
 export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; /** last line of a multi-line comment */ endLine?: number; diffHunk?: string; notes: ThreadNote[] }
 
 export interface ForgeProvider {
@@ -35,6 +35,8 @@ export interface ForgeProvider {
    * Parse the web address of a change request on this forge into its repo and number, or undefined when it is not one of this forge or not in one of
    * `allowedPaths`. SECURITY BOUNDARY: the address comes from the agent, so a project that `allow` (a list of project paths, or a predicate) rejects must be refused before any lookup of it.
    */
+  /** Splits a merge request address into project path and number without asking the forge anything: "other-host" when it is on another host than this forge, undefined when it is no merge request address. */
+  parseChangeRequestUrl?(url: string): { path: string; number: number } | "other-host" | undefined;
   resolveChangeRequestUrl?(url: string, allow: string[] | ((projectPath: string) => boolean)): Promise<{ repo: RepoRef; number: number } | undefined>;
   /** Added/removed line counts of the change request (cheap to skip: optional). */
   diffStats?(repo: RepoRef, number: number): Promise<DiffStats | undefined>;

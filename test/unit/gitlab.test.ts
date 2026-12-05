@@ -104,6 +104,13 @@ describe("gitlab provider (fake server)", () => {
     const log = await p.jobLog(r, 10, 50);
     expect(log).not.toContain("plain-opaque-token-9f8e7d6c5b"); expect(log).toContain("[REDACTED]"); expect(log).toContain("last line");
   });
+  test("parseChangeRequestUrl tells a foreign host from an address that is no merge request", () => {
+    const p = mk();
+    expect(p.parseChangeRequestUrl(`${base}/grp/sub/proj/-/merge_requests/12/diffs`)).toEqual({ path: "grp/sub/proj", number: 12 });
+    expect(p.parseChangeRequestUrl("http://other.example/grp/proj/-/merge_requests/12")).toBe("other-host");
+    expect(p.parseChangeRequestUrl(`${base}/grp/proj/-/issues/12`)).toBeUndefined();
+    expect(p.parseChangeRequestUrl("not a url")).toBeUndefined();
+  });
   test("resolveChangeRequestUrl: query strings, trailing paths, ports, sub-path instances and foreign hosts", async () => {
     const p = mk(); const asked: string[] = []; const ALL = ["grp/sub/proj", "grp/proj", "grp/none"];
     (p as any).findRepo = async (path: string) => { asked.push(path); return path.includes("none") ? undefined : { host: new URL(base).host, path }; };

@@ -635,6 +635,18 @@ describe("merge requests of other projects", () => {
     p.postComment = async (r: any, n: number, b: string) => { w.posted.push(`${r.path}!${n}:${b}`); };
     return { w, ...make(w, over) };
   }
+  test("an address the agent cannot add says why: another host, another project, a project that does not exist", async () => {
+    const { w, c } = cross();
+    const p = w.provider as any;
+    p.parseChangeRequestUrl = (u: string) => { const m = /^http:\/\/(\S+?)\/(.+?)\/-\/merge_requests\/(\d+)/.exec(u); return m ? (m[1] === "x" ? { path: m[2], number: Number(m[3]) } : "other-host") : undefined; };
+    c.attach("s1", "/x"); await c.enable("s1");
+    await expect(c.track("s1", "http://x/x/other/-/merge_requests/7")).rejects.toThrow("only merge requests of this project (g/p)");
+    await expect(c.track("s1", "http://elsewhere/g/p/-/merge_requests/7")).rejects.toThrow("another GitLab host than this session's (h)");
+    await expect(c.track("s1", "http://x/g/p/-/issues/7")).rejects.toThrow("not a merge request number, group/project!number or the address of a merge request");
+    p.resolveChangeRequestUrl = async () => undefined; // the project of the session itself, but the forge does not know it (no access)
+    await expect(c.track("s1", "http://x/g/p/-/merge_requests/7")).rejects.toThrow("project g/p not found (or no access)");
+    expect(w.asked).toEqual([]);
+  });
   test("the agent cannot add another project unless the config allows it; the user can", async () => {
     const { w, c } = cross();
     c.attach("s1", "/x"); await c.enable("s1");
