@@ -13,14 +13,14 @@ export interface Snapshot {
   failedJobs: (Job & { logTail: string })[]; // only meaningful when the head pipeline failed
   threads: Thread[];
 }
-export interface PrevView { headPipelineStatus?: { id: number; status: string }; approved?: boolean; hadFailure: boolean }
+export interface PrevView { headPipelineStatus?: { id: number; status: string }; approved?: boolean; hadFailure: boolean; conflictEpoch?: number }
 
 export function buildEvents(s: Snapshot, handled: ReadonlySet<string>, prev: PrevView): AutofixEvent[] {
   const out: AutofixEvent[] = [];
   const { cr } = s;
   if (cr.state !== "open") return [{ kind: "notice", id: eventIds.mrState(cr.state), text: `The merge request was ${cr.state}. Autofix is switched off.` }];
 
-  if (cr.hasConflicts) out.push({ kind: "conflict", id: eventIds.conflict(cr.headSha), headSha: cr.headSha, source: cr.sourceBranch, target: cr.targetBranch });
+  if (cr.hasConflicts) out.push({ kind: "conflict", id: eventIds.conflict(cr.headSha, prev.conflictEpoch), headSha: cr.headSha, source: cr.sourceBranch, target: cr.targetBranch });
 
   const p = s.headPipeline;
   // The pipeline of the merge request counts (the caller picks it with mrPipeline: head commit or merge ref only).

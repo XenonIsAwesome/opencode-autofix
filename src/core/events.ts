@@ -9,7 +9,7 @@ export type AutofixEvent =
 export const eventIds = {
   pipeline: (id: number, status: string) => `pipeline:${id}:${status}`,
   note: (id: number, updatedAt: string) => `note:${id}:${updatedAt}`,
-  conflict: (headSha: string) => `conflict:${headSha}`,
+  conflict: (headSha: string, epoch = 0) => (epoch ? `conflict:${headSha}:${epoch}` : `conflict:${headSha}`),
   mrState: (state: string) => `mr-state:${state}`,
 };
 

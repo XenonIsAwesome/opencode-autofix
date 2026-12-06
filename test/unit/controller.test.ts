@@ -66,6 +66,27 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0].text.indexOf("Merge conflict")).toBeLessThan(delivered[0].text.indexOf("Review thread"));
   });
+  test("a conflict that clears and comes back on the same head reaches the agent again", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.cr.hasConflicts = true; w.cr.updatedAt = "u2"; await c.pollNow("s1");
+    expect(delivered.filter((d) => d.text.includes("Merge conflict"))).toHaveLength(1);
+    c.setIdle("s1", true);
+    await c.pollNow("s1"); expect(delivered.filter((d) => d.text.includes("Merge conflict"))).toHaveLength(1); // still there: not again
+    w.cr.hasConflicts = false; w.cr.updatedAt = "u3"; await c.pollNow("s1"); // resolved
+    w.cr.hasConflicts = true; w.cr.updatedAt = "u4"; c.setIdle("s1", true); await c.pollNow("s1"); // target moved: same head, conflict again
+    expect(delivered.filter((d) => d.text.includes("Merge conflict"))).toHaveLength(2);
+  });
+  test("a forge still computing mergeability does not count as the conflict clearing", async () => {
+    const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
+    const { c, delivered } = make(w);
+    c.attach("s1", "/x"); await c.enable("s1");
+    w.cr.hasConflicts = true; w.cr.updatedAt = "u2"; await c.pollNow("s1");
+    w.cr.hasConflicts = false; (w.cr as any).mergeCheckPending = true; w.cr.updatedAt = "u3"; await c.pollNow("s1");
+    w.cr.hasConflicts = true; (w.cr as any).mergeCheckPending = false; w.cr.updatedAt = "u4"; c.setIdle("s1", true); await c.pollNow("s1");
+    expect(delivered.filter((d) => d.text.includes("Merge conflict"))).toHaveLength(1);
+  });
   test("own marked reply creates no new event; tools add the marker and resolve", async () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
     w.threads = [{ id: "T", resolvable: true, resolved: false, notes: [{ id: 1, author: "bob", body: "fix", updatedAt: "t", isSelf: false }] }];
@@ -167,7 +188,7 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
   test("a newer session takes over the same MR", async () => {
     const w = world(); const { c, notes } = make(w);
     c.attach("a", "/x"); c.attach("b", "/x"); await c.enable("a"); await c.enable("b");
-    expect(c.report("a").status).toBe("off"); expect(notes.some((n) => n.includes("taken over"))).toBe(true);
+    expect(c.report("a").status).toBe("off"); expect(notes.some((n) => n.includes("taken over"))).toBe(false); // the user is not told: the panel shows it
   });
   test("401 means auth expired; failures give offline with backoff state", async () => {
     const { HttpError } = await import("../../src/http");
@@ -544,7 +565,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       c.attach("s1", "/x"); await c.track("s1", 99);
       await c.enable("s1"); await new Promise((r) => setTimeout(r, 10));
       expect((c as any).s.get("s1").extras[0].status).toBe("other-instance");
-      expect(notes.some((n) => n.includes("MR !99 is watched by another instance"))).toBe(true);
+      expect(notes.some((n) => n.includes("MR !99 is watched by another instance"))).toBe(false);
     });
     test("the same number added at once is added once", async () => {
       const { c } = two(); c.attach("s1", "/x"); await c.enable("s1");
@@ -574,7 +595,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       const root = (c as any).s.get("s1");
       expect(root.cr.number).toBe(99); expect(root.extras).toHaveLength(0);
       expect(c.view("s1").mrs).toBeUndefined();
-      expect(notes.some((n) => n.includes("is this branch's own merge request now"))).toBe(true);
+      expect(notes.some((n) => n.includes("is this branch's own merge request now"))).toBe(false);
     });
     test("an MR removed while its flush is in flight delivers nothing", async () => {
       const { w, c, delivered } = two();
@@ -633,7 +654,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       c.disable("s1", undefined, { ref: 99 }); // turning off the added one: the branch's own merge request keeps going
       expect(on()).toEqual({ "56": true, "99": false });
       expect(c.view("s1").enabled).toBe(true);
-      expect(notes.some((n) => n.includes("Autofix off for MR 99"))).toBe(true);
+      expect(notes.some((n) => n.includes("Autofix off for MR 99"))).toBe(false);
       await expect(c.mrStatus("s1", 99)).rejects.toThrow("autofix is off for MR 99"); // its tools are off, the other's are not
       expect((await c.mrStatus("s1")).mr.number).toBe(56);
       await c.enable("s1", { ref: 99 }); expect(on()).toEqual({ "56": true, "99": true });
@@ -693,7 +714,7 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       const { c, notes } = two();
       c.attach("s1", "/x"); await c.enable("s1"); await c.track("s1", 99);
       const quiet = () => { const n = notes.length; return () => notes.length === n; };
-      let same = quiet(); c.disable("s1", undefined, { ref: 99 }); expect(same()).toBe(false); // a real change tells the user
+      let same = quiet(); c.disable("s1", undefined, { ref: 99 }); expect(same()).toBe(true); // switching is silent: the panel shows it
       same = quiet(); c.disable("s1", undefined, { ref: 99 }); expect(same()).toBe(true); // off already
       await c.enable("s1", { ref: 99 }); same = quiet(); await c.enable("s1", { ref: 99 }); expect(same()).toBe(true); // on already
       same = quiet(); await c.enable("s1", { ref: 56 }); expect(same()).toBe(true); // the branch's own, on already
