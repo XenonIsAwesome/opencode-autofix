@@ -411,9 +411,11 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
           <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(current()!.mr.url); close(); }}>Copy Link</button>
-          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} disabled={!canEnable(current()!) && !mrEnabled(current()!, sum())} title={!canEnable(current()!) && !mrEnabled(current()!, sum()) ? "This merge request is merged or closed: nothing left to fix" : undefined} on:click={() => void toggle(current()!)}>
-            <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
-          </button>
+          <Show when={canEnable(current()!)}>
+            <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} on:click={() => void toggle(current()!)}>
+              <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
+            </button>
+          </Show>
           <Show when={current()!.mr.added}><button type="button" class="af-item" role="menuitem" data-testid="autofix-remove" on:click={() => void remove(current()!)}>Stop watching</button></Show>
         </div>
       </Show>

@@ -71,7 +71,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
       options: [
         { title: "Open on GitLab", value: "open" },
         { title: "Copy Link", value: "copy" },
-        ...(canEnable(e) || on ? [{ title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" }] : []),
+        ...(canEnable(e) ? [{ title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" }] : []),
         ...(typeof dflt === "boolean" ? [{ title: `[${dflt ? "x" : " "}] Auto-Fix on by default`, description: "for every branch you have not chosen for yet", value: "default" }] : []),
         ...(e.mr.added ? [{ title: "Stop watching this MR", description: "remove it from this list", value: "remove" }] : []),
         { title: "Add a merge request...", description: "from this or another project", value: "add" },
