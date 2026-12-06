@@ -441,7 +441,7 @@ export class Controller {
     s.res = res; s.branchKey = res.branchKey;
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
-      if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
+      if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no MR for this branch"; return; }
       const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;

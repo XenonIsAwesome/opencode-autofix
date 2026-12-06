@@ -58,18 +58,23 @@ export class GitLabProvider implements ForgeProvider {
     return repo ? { repo, number: parsed.number } : undefined;
   }
 
+  /** The branch's open merge request; when it has none, the most recent merged or closed one, so the sidebar still shows what became of it. */
   async findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined> {
     const proj = await this.project(repo);
-    const found: ChangeRequest[] = [];
-    const own = await this.http.request("GET", `/projects/${proj.id}/merge_requests`, { query: { state: "opened", source_branch: branch, order_by: "updated_at", sort: "desc" } });
-    for (const m of own.data) found.push(this.mapMr(repo, m));
-    if (proj.forkedFrom) {
-      const up = { host: repo.host, path: proj.forkedFrom.path };
-      const r = await this.http.request("GET", `/projects/${proj.forkedFrom.id}/merge_requests`, { query: { state: "opened", source_branch: branch, order_by: "updated_at", sort: "desc" } });
-      for (const m of r.data) if (m.source_project_id === proj.id) found.push(this.mapMr(up, m));
-    }
-    found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return found[0];
+    const search = async (state: "opened" | "all") => {
+      const found: ChangeRequest[] = [];
+      const query = { state, source_branch: branch, order_by: "updated_at", sort: "desc" };
+      const own = await this.http.request("GET", `/projects/${proj.id}/merge_requests`, { query });
+      for (const m of own.data) found.push(this.mapMr(repo, m));
+      if (proj.forkedFrom) {
+        const up = { host: repo.host, path: proj.forkedFrom.path };
+        const r = await this.http.request("GET", `/projects/${proj.forkedFrom.id}/merge_requests`, { query });
+        for (const m of r.data) if (m.source_project_id === proj.id) found.push(this.mapMr(up, m));
+      }
+      found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return found[0];
+    };
+    return (await search("opened")) ?? (await search("all"));
   }
 
   async getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest> {

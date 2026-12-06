@@ -92,7 +92,7 @@ export function emptyText(s: { enabled: boolean; status: string; detail?: string
     case "no-git": return "This directory is not a git repository.";
     case "unmapped": return `No GitLab project found for this repository${s.detail ? `: ${s.detail.slice(0, 100)}` : "."}`;
     case "offline": return `GitLab is unreachable${s.detail ? `: ${s.detail.slice(0, 80)}` : "."}`;
-    default: return s?.enabled ? "Autofix is on, waiting for a merge request." : "No open merge request for this branch.";
+    default: return s?.enabled ? "Autofix is on, waiting for a merge request." : "No merge request for this branch.";
   }
 }
 
