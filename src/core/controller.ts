@@ -206,6 +206,7 @@ export class Controller {
     if (opt.ref !== undefined) { const u = this.unitFor(s, opt.ref); if (u.enabled) return u.status; if (u !== s) { await this.startUnit(u); return u.status; } } // already on: nothing to do
     s.enabled = true; s.abort = new AbortController();
     await this.detect(s);
+    if (!s.enabled) { this.emit(s); return s.status; } // its merge request has ended: nothing to switch on, and the choice is not remembered
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, true);
     // A newer session takes over an MR that another session in this process is watching.
     if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; }
@@ -446,6 +447,8 @@ export class Controller {
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
+      // Autofix cannot be on for a merged or closed merge request (switching on, restoring and the default all come through here); one that ends while watched is switched off by its event instead.
+      if (cr.state !== "open" && s.enabled) { s.enabled = false; s.status = "off"; s.detail = `the merge request was ${cr.state}`; return; }
       if (this.d.lock && s.enabled && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
       s.detail = undefined;

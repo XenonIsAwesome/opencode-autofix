@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrEnabled, mrIcon, mrName, mrRef } from "./ui/model";
+import { canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrEnabled, mrIcon, mrName, mrRef } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -71,7 +71,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
       options: [
         { title: "Open on GitLab", value: "open" },
         { title: "Copy Link", value: "copy" },
-        { title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" },
+        ...(canEnable(e) || on ? [{ title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" }] : []),
         ...(typeof dflt === "boolean" ? [{ title: `[${dflt ? "x" : " "}] Auto-Fix on by default`, description: "for every branch you have not chosen for yet", value: "default" }] : []),
         ...(e.mr.added ? [{ title: "Stop watching this MR", description: "remove it from this list", value: "remove" }] : []),
         { title: "Add a merge request...", description: "from this or another project", value: "add" },
@@ -79,7 +79,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
     });
     if (pick === "open") openUrl(e.mr.url);
     else if (pick === "copy") { const ok = ctx.renderer?.copyToClipboardOSC52?.(e.mr.url); ctx.ui.toast.show({ title: "autofix", message: ok === false ? "Copy not supported by this terminal" : "Link copied", variant: ok === false ? "warning" : "success", duration: 2500 }); }
-    else if (pick === "toggle") setSum(await rpc().setEnabled({ sessionID: props.sessionID, enabled: !on, ref: mrRef(e.mr) }));
+    else if (pick === "toggle") await run(async () => rpc().setEnabled({ sessionID: props.sessionID, enabled: !on, ref: mrRef(e.mr) }));
     else if (pick === "default") { await rpc().setSettings({ defaultEnabled: !dflt }); ctx.ui.toast.show({ title: "autofix", message: !dflt ? "Auto-Fix now starts on by itself for branches you have not chosen for" : "Auto-Fix no longer starts by itself", variant: "info", duration: 4000 }); }
     else if (pick === "remove") await run(() => rpc().removeMr({ sessionID: props.sessionID, ref: mrRef(e.mr) }));
     else if (pick === "add") await add();

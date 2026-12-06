@@ -66,6 +66,15 @@ describe("controller end to end with a fake forge (spec 3, 7, 8)", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0].text.indexOf("Merge conflict")).toBeLessThan(delivered[0].text.indexOf("Review thread"));
   });
+  test("autofix cannot be switched on for a merged or closed merge request", async () => {
+    const w = world(); (w.cr as any).state = "merged";
+    const { c, notes, delivered } = make(w);
+    c.attach("s1", "/x"); const st = await c.enable("s1");
+    expect(st).toBe("off"); expect(c.report("s1").enabled).toBe(false);
+    expect(c.report("s1").detail).toContain("merged");
+    await c.pollNow("s1"); expect(delivered).toHaveLength(0); expect(notes).toHaveLength(0);
+    expect((await c.enable("s1"))).toBe("off");
+  });
   test("a conflict that clears and comes back on the same head reaches the agent again", async () => {
     const w = world(); w.pipes = [{ id: 1, sha: "h1", status: "success", url: "p" }];
     const { c, delivered } = make(w);
