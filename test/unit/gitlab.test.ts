@@ -25,6 +25,15 @@ beforeAll(() => {
       if (p === "/projects/grp%2Ffork") return j({ id: 2, forked_from_project: { id: 1, path_with_namespace: "grp/up" } });
       if (p === "/projects/grp%2Fup") return j({ id: 1 });
       if (p === "/projects/grp%2Fnone") return new Response("{}", { status: 404 });
+      if (p === "/projects/3") return j({ id: 3 });
+      if (p === "/projects/grp%2Fended") return j({ id: 3 });
+      if (p === "/projects/3/merge_requests") {
+        if (u.searchParams.get("state") === "opened") return j([]);
+        return j([
+          { iid: 8, source_project_id: 3, title: "old", web_url: "u", state: "closed", source_branch: "e", target_branch: "main", sha: "a", updated_at: "2026-01-01T00:00:00Z" },
+          { iid: 9, source_project_id: 3, title: "merged", web_url: "u", state: "merged", source_branch: "e", target_branch: "main", sha: "b", updated_at: "2026-02-01T00:00:00Z" },
+        ]);
+      }
       if (p === "/projects/2/merge_requests") return j([]);
       if (p === "/projects/1/merge_requests") return j([
         { iid: 5, source_project_id: 2, title: "fork mr", web_url: "u", state: "opened", source_branch: "f", target_branch: "main", sha: "abc", updated_at: "2026-01-02T00:00:00Z", has_conflicts: false, detailed_merge_status: "mergeable" },
@@ -59,6 +68,11 @@ describe("gitlab provider (fake server)", () => {
     const cr = (await p.findChangeRequest(repo, "f"))!;
     expect(cr.number).toBe(5);
     expect(cr.repo.path).toBe("grp/up");
+  });
+  test("a branch with only ended merge requests gets the most recent one; an open one wins", async () => {
+    const p = mk();
+    const cr = (await p.findChangeRequest({ host: "h", path: "grp/ended" }, "e"))!;
+    expect(cr.number).toBe(9); expect(cr.state).toBe("merged");
   });
   test("missing project is undefined", async () => expect(await mk().findRepo("grp/none")).toBeUndefined());
   test("conflict from detailed_merge_status, approvals optional", async () => {

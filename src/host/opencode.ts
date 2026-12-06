@@ -166,6 +166,7 @@ export function createPlugin() {
           if (controller.isEnabled(s, a.mr)) return `${what} is already on`;
           const st = await controller.enable(s, a.mr === undefined ? {} : { ref: a.mr });
           if (st === "not-authenticated" || st === "auth-expired") return `${what} is on, but GitLab is not signed in, so nothing is watched yet. Ask the user to run /autofix login.`;
+          if (a.mr === undefined ? !controller.anyEnabled(s) : !controller.isEnabled(s, a.mr)) return `${what} could not be switched on: the merge request is merged or closed (autofix only works on an open one), or it could not be found.`;
           const r = controller.report(s);
           return `${what} is on${a.mr === undefined && r.mr ? ` for MR !${r.mr.number} (${r.mr.title})` : ""}${a.mr === undefined && !r.mr ? ", waiting for a merge request" : ""}${st === "other-instance" ? " (another instance of autofix already watches it, so it is not watched here)" : ""}.`;
         }));

@@ -8,7 +8,7 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
+import { bucketLook, canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
 
@@ -411,9 +411,11 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
         <div class="af-menu" role="menu" style={{ left: `${pop()!.x}px`, top: `${pop()!.y}px` }} on:click={(e: MouseEvent) => e.stopPropagation()} on:contextmenu={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}>
           <button type="button" class="af-item" role="menuitem" on:click={() => open(current()!.mr.url)}>Open on GitLab</button>
           <button type="button" class="af-item" role="menuitem" on:click={() => { void ctx.system.copy(current()!.mr.url); close(); }}>Copy Link</button>
-          <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} on:click={() => void toggle(current()!)}>
-            <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
-          </button>
+          <Show when={canEnable(current()!)}>
+            <button type="button" class="af-item" role="menuitemcheckbox" aria-checked={mrEnabled(current()!, sum())} on:click={() => void toggle(current()!)}>
+              <span class="af-box" classList={{ on: mrEnabled(current()!, sum()) }}>{mrEnabled(current()!, sum()) ? "✓" : ""}</span>Auto-Fix
+            </button>
+          </Show>
           <Show when={current()!.mr.added}><button type="button" class="af-item" role="menuitem" data-testid="autofix-remove" on:click={() => void remove(current()!)}>Stop watching</button></Show>
         </div>
       </Show>

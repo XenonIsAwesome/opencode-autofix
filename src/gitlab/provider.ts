@@ -58,18 +58,23 @@ export class GitLabProvider implements ForgeProvider {
     return repo ? { repo, number: parsed.number } : undefined;
   }
 
+  /** The branch's open merge request; when it has none, the most recent merged or closed one, so the sidebar still shows what became of it. */
   async findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined> {
     const proj = await this.project(repo);
-    const found: ChangeRequest[] = [];
-    const own = await this.http.request("GET", `/projects/${proj.id}/merge_requests`, { query: { state: "opened", source_branch: branch, order_by: "updated_at", sort: "desc" } });
-    for (const m of own.data) found.push(this.mapMr(repo, m));
-    if (proj.forkedFrom) {
-      const up = { host: repo.host, path: proj.forkedFrom.path };
-      const r = await this.http.request("GET", `/projects/${proj.forkedFrom.id}/merge_requests`, { query: { state: "opened", source_branch: branch, order_by: "updated_at", sort: "desc" } });
-      for (const m of r.data) if (m.source_project_id === proj.id) found.push(this.mapMr(up, m));
-    }
-    found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return found[0];
+    const search = async (state: "opened" | "all") => {
+      const found: ChangeRequest[] = [];
+      const query = { state, source_branch: branch, order_by: "updated_at", sort: "desc" };
+      const own = await this.http.request("GET", `/projects/${proj.id}/merge_requests`, { query });
+      for (const m of own.data) found.push(this.mapMr(repo, m));
+      if (proj.forkedFrom) {
+        const up = { host: repo.host, path: proj.forkedFrom.path };
+        const r = await this.http.request("GET", `/projects/${proj.forkedFrom.id}/merge_requests`, { query });
+        for (const m of r.data) if (m.source_project_id === proj.id) found.push(this.mapMr(up, m));
+      }
+      found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return found[0];
+    };
+    return (await search("opened")) ?? (await search("all"));
   }
 
   async getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest> {
@@ -86,7 +91,7 @@ export class GitLabProvider implements ForgeProvider {
   private mapMr(repo: RepoRef, m: any): ChangeRequest {
     const state = m.state === "merged" ? "merged" : m.state === "closed" ? "closed" : "open";
     const conflicts = m.detailed_merge_status ? m.detailed_merge_status === "conflict" : m.has_conflicts ?? m.merge_status === "cannot_be_merged";
-    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), approved: false, commentCount: typeof m.user_notes_count === "number" ? m.user_notes_count : undefined, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
+    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), mergeCheckPending: ["checking", "unchecked", "preparing"].includes(m.detailed_merge_status) || ["checking", "unchecked"].includes(m.merge_status) || undefined, approved: false, commentCount: typeof m.user_notes_count === "number" ? m.user_notes_count : undefined, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
   }
 
   async listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]> {

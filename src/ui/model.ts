@@ -92,7 +92,7 @@ export function emptyText(s: { enabled: boolean; status: string; detail?: string
     case "no-git": return "This directory is not a git repository.";
     case "unmapped": return `No GitLab project found for this repository${s.detail ? `: ${s.detail.slice(0, 100)}` : "."}`;
     case "offline": return `GitLab is unreachable${s.detail ? `: ${s.detail.slice(0, 80)}` : "."}`;
-    default: return s?.enabled ? "Autofix is on, waiting for a merge request." : "No open merge request for this branch.";
+    default: return s?.enabled ? "Autofix is on, waiting for a merge request." : "No merge request for this branch.";
   }
 }
 
@@ -125,6 +125,9 @@ export function commentsButton(m: MrView): { enabled: boolean; title: string } {
 }
 /** Is autofix on for this merge request: its own state, else (an older plugin version) the session's. */
 export const mrEnabled = (e: MrEntry, s: Summary | undefined) => e.mr.enabled ?? !!s?.enabled;
+
+/** Autofix can only be switched on for an open merge request: a merged or closed one has nothing left to fix. */
+export const canEnable = (e: MrEntry) => e.mr.state === "open";
 
 /** The merge requests a session shows: its `mrs`, else the single `mr` of an older plugin version. */
 export function entriesOf(s: Summary | undefined): MrEntry[] {

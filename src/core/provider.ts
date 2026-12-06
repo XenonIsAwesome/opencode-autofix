@@ -14,7 +14,7 @@ export interface ChangeRequest {
   headSha: string; updatedAt: string;
   /** The pipeline the forge reports as the change request's current pipeline (GitLab: head_pipeline), when it says so. */
   headPipelineId?: number;
-  hasConflicts: boolean; approved: boolean;
+  hasConflicts: boolean; /** the forge has not finished computing whether it merges (GitLab: checking, unchecked): hasConflicts is then not to be trusted as "clear" */ mergeCheckPending?: boolean; approved: boolean;
   /** Number of comments (notes written by people, not system notes) on the change request, when the forge reports it (GitLab: user_notes_count). */
   commentCount?: number;
 }

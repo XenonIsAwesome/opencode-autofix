@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bucketLook, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon, mrName, mrRef, mrShortId } from "../../src/ui/model";
+import { bucketLook, canEnable, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon, mrName, mrRef, mrShortId } from "../../src/ui/model";
 
 describe("naming merge requests of other projects", () => {
   const own = { number: 7, title: "t", url: "u", state: "open" as const };
@@ -105,4 +105,11 @@ test("the comments button is off for a merge request of another project", () => 
   expect(commentsButton(mr)).toEqual({ enabled: true, title: "Show comments" });
   const other = commentsButton({ ...mr, project: "grp/other" });
   expect(other.enabled).toBe(false); expect(other.title).toContain("grp/other");
+});
+
+describe("canEnable", () => {
+  test("only an open merge request can have autofix switched on", () => {
+    const e = (state: any) => ({ mr: { number: 1, title: "t", url: "u", state } }) as any;
+    expect(canEnable(e("open"))).toBe(true); expect(canEnable(e("merged"))).toBe(false); expect(canEnable(e("closed"))).toBe(false);
+  });
 });

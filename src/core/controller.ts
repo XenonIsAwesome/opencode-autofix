@@ -61,7 +61,7 @@ interface Sess {
   id: string; dir: string; enabled: boolean; status: Status; detail?: string;
   res?: Extract<Resolved, { ok: true }>; cr?: ChangeRequest; pinned?: number;
   queue: EventQueue; counter: AttemptCounter; idle: boolean; working: boolean;
-  lastGate?: string; ticks: number; errors: number; retryAfter?: number;
+  lastGate?: string; /** counts the times a conflict cleared, so one that comes back is a new event */ conflictEpoch?: number; sawConflict?: boolean; ticks: number; errors: number; retryAfter?: number;
   lastPollOk?: number; pipelineStatus?: string; pipelineId?: number; deliveryWarned?: boolean; lastEventAt: number; timer?: ReturnType<typeof setTimeout>;
   mrKey?: string; branchKey?: string; abort: AbortController; polling: boolean;
   /** Merge requests the agent added to this session, each watched like the branch's own (they share the session's idle/busy state). Only on the branch's unit. */
@@ -206,10 +206,10 @@ export class Controller {
     if (opt.ref !== undefined) { const u = this.unitFor(s, opt.ref); if (u.enabled) return u.status; if (u !== s) { await this.startUnit(u); return u.status; } } // already on: nothing to do
     s.enabled = true; s.abort = new AbortController();
     await this.detect(s);
+    if (!s.enabled) { this.emit(s); return s.status; } // its merge request has ended: nothing to switch on, and the choice is not remembered
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, true);
     // A newer session takes over an MR that another session in this process is watching.
-    if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; this.d.host.notify(o.id, "warning", `Autofix for MR !${o.cr?.number} was taken over by another session.`); }
-    this.d.host.notify(id, "info", `Autofix on${s.cr ? ` for MR !${s.cr.number}` : " (waiting for an MR)"}.`);
+    if (s.mrKey) for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; }
     void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
     // The added MRs start in parallel and do not hold the branch's own MR back: a slow or failing forge must not delay enabling the session.
     if (opt.extras !== false && opt.ref === undefined) { for (const x of s.extras) void this.startUnit(x, true); this.switchSaved(s, true); }
@@ -219,13 +219,11 @@ export class Controller {
     return s.status;
   }
   /** Start one added merge request (the session-level enable does it for each in parallel). */
-  private async startUnit(x: Sess, quiet = false) {
+  private async startUnit(x: Sess, _quiet = false) {
     const root = this.root(x);
     x.enabled = true; x.followsSession = false; x.abort = new AbortController();
     try { await this.detect(x); } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
     if (this.gone(x)) return;
-    if (x.status === "other-instance") this.d.host.notify(root.id, "warning", `MR !${x.pinned} is watched by another instance of autofix, so it is not watched here.`);
-    else if (!quiet) this.d.host.notify(root.id, "info", `Autofix on for MR ${this.refOf(root, x) ?? `!${x.pinned}`}.`);
     if (this.d.autoStart) this.schedule(x, 0); // a failed start is retried by the poll
     this.saveStates(root); this.emit(root);
   }
@@ -237,7 +235,7 @@ export class Controller {
       if (!u.enabled) return; // already off: nothing to do, nothing to tell
       if (u !== s) {
         this.stopOne(u); u.enabled = false; u.status = "off";
-        this.d.host.notify(id, "info", why ?? `Autofix off for MR ${this.refOf(s, u) ?? `!${u.pinned}`}.`);
+        if (why) this.d.host.notify(id, "info", why);
         this.saveStates(s); this.emit(s); this.ensureView(u); return;
       }
       o = { ...o, extras: false };
@@ -246,7 +244,7 @@ export class Controller {
     s.enabled = false; s.status = "off";
     if (o.extras !== false) { for (const x of s.extras) { x.enabled = false; x.status = "off"; } this.switchSaved(s, false); }
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, false);
-    this.d.host.notify(id, "info", why ?? (o.extras === false ? `Autofix off for MR !${s.cr?.number ?? "?"}.` : "Autofix off."));
+    if (why) this.d.host.notify(id, "info", why);
     this.saveStates(s);
     this.emit(s); for (const u of this.units(s)) this.ensureView(u);
   }
@@ -444,11 +442,13 @@ export class Controller {
     s.res = res; s.branchKey = res.branchKey;
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
-      if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no open MR for this branch"; return; }
+      if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no MR for this branch"; return; }
       const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
+      // Autofix cannot be on for a merged or closed merge request (switching on, restoring and the default all come through here); one that ends while watched is switched off by its event instead.
+      if (cr.state !== "open" && s.enabled) { s.enabled = false; s.status = "off"; s.detail = `the merge request was ${cr.state}`; return; }
       if (this.d.lock && s.enabled && !this.d.lock.acquire(s.mrKey)) { s.status = "other-instance"; return; }
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
       s.detail = undefined;
@@ -487,7 +487,11 @@ export class Controller {
       await this.refreshView(s, cr, head);
       // Cheap gate: skip the heavy calls when nothing visible changed. Discussions are re-read every 5th tick regardless,
       // because `updated_at` after new notes is not verified on every GitLab version.
-      const gate = `${cr.headSha}|${head?.id}:${head?.status}|${cr.updatedAt}|${cr.hasConflicts}|${cr.state}`;
+      // A conflict that cleared and came back on the same head commit (the target moved again) must reach the agent again: it gets a new epoch, hence a new event id.
+      // While the forge is still computing mergeability the flag is unknown, not "clear".
+      if (cr.hasConflicts) s.sawConflict = true;
+      else if (s.sawConflict && !cr.mergeCheckPending) { s.sawConflict = false; s.conflictEpoch = (s.conflictEpoch ?? 0) + 1; }
+      const gate = `${cr.headSha}|${head?.id}:${head?.status}|${cr.updatedAt}|${cr.hasConflicts}|${s.conflictEpoch ?? 0}|${cr.state}`;
       const heavy = gate !== s.lastGate || s.ticks % 5 === 0;
       s.lastGate = gate;
       if (heavy) {
@@ -497,7 +501,7 @@ export class Controller {
           for (const j of await provider.listJobs(cr.repo, head.id)) if (j.status === "failed" && !j.allowFailure) failedJobs.push({ ...j, logTail: await provider.jobLog(cr.repo, j.id, this.d.logTailLines!) });
         }
         const threads = await provider.listThreads(cr.repo, cr.number);
-        const events = buildEvents({ cr, headPipeline: head, failedJobs, threads }, new Set(s.queue.handledIds()), { headPipelineStatus: st.pipeline, approved: st.approved, hadFailure: st.hadFailure });
+        const events = buildEvents({ cr, headPipeline: head, failedJobs, threads }, new Set(s.queue.handledIds()), { headPipelineStatus: st.pipeline, approved: st.approved, hadFailure: st.hadFailure, conflictEpoch: s.conflictEpoch });
         for (const e of events) if (s.queue.push(e)) s.lastEventAt = this.d.now!();
         this.d.persist.setMr(s.mrKey, { ...st, approved: cr.approved, pipeline: head ? { id: head.id, status: head.status } : st.pipeline, hadFailure: st.hadFailure, headSha: cr.headSha, mrState: cr.state, resolvedThreads: threads.filter((t) => t.resolvable && t.resolved).map((t) => t.id).slice(-200) });
       }
@@ -513,15 +517,15 @@ export class Controller {
     if (s.mrKey) this.d.lock?.release(s.mrKey);
     s.cr = undefined; s.res = undefined; s.mrKey = undefined; s.pinned = undefined; s.ci = undefined; s.stats = undefined; s.pipelineStatus = undefined; s.pipelineId = undefined; s.lastGate = undefined; s.jobs = undefined; s.jobsKey = undefined; s.cid = undefined; s.unres = undefined; s.unresFailedAt = undefined;
     const want = this.wants(s.id, res.branchKey);
-    if (s.enabled && !want) { s.enabled = false; s.status = "off"; this.d.host.notify(s.id, "info", `Autofix is off on branch ${res.branch}.`); }
-    else if (!s.enabled && want) { s.enabled = true; this.d.host.notify(s.id, "info", `Autofix is on for branch ${res.branch}.`); }
+    if (s.enabled && !want) { s.enabled = false; s.status = "off"; }
+    else if (!s.enabled && want) { s.enabled = true; }
     await this.detect(s); // the added merge requests keep their own state: the branch's remembered choice is only about its own merge request
     // The new branch's own MR may be one that is already added: keep the added one out, or both units would watch it.
     const own = (s as Sess).cr; // detect() set it; the assignments above narrowed it to undefined
     if (own) {
       const clash = s.extras.filter((x) => this.is(x, own.repo.path, own.number) || (x.mrKey !== undefined && x.mrKey === s.mrKey));
       for (const x of clash) { this.stop(x); x.enabled = false; s.extras.splice(s.extras.indexOf(x), 1); }
-      if (clash.length) { this.saveExtras(s); this.d.host.notify(s.id, "info", `MR !${own.number} is this branch's own merge request now, so it is no longer listed as an added one.`); }
+      if (clash.length) this.saveExtras(s);
     }
   }
   /** Poll for display only: no events are queued or delivered, and nothing is written to the persisted MR state. */
@@ -613,7 +617,7 @@ export class Controller {
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
     if (done && s.owner) { s.working = false; this.dropEnded(s, (done as any).text); return; }
     // The branch's own MR ended: only it is switched off; the added merge requests that are still open keep being watched.
-    if (done) { s.working = false; this.persistMr(s); this.disable(s.id, (done as any).text, { extras: false }); this.d.host.notify(s.id, "warning", (done as any).text); return; }
+    if (done) { s.working = false; this.persistMr(s); this.disable(s.id, (done as any).text, { extras: false }); return; }
     const failed = batch.find((e): e is Extract<AutofixEvent, { kind: "pipeline-failed" }> => e.kind === "pipeline-failed");
     let toSend = batch;
     if (failed) {

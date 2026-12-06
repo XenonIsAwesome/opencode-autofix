@@ -25,7 +25,7 @@ describe("TUI MR section", () => {
     const { c } = ctx(sum({ mr: undefined }));
     const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 6 });
     await tick(); await t.renderOnce();
-    expect(t.captureCharFrame()).toContain("No open merge request");
+    expect(t.captureCharFrame()).toContain("No merge request for this branch");
   });
   test("pushed change event updates the view", async () => {
     const { c, listeners } = ctx(sum());
