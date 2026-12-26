@@ -311,7 +311,7 @@ export class Controller {
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, true);
     if (s.mrKey && !opt.restore) {
       // A newer session takes over an MR that another session is watching, here or in another instance.
-      for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; }
+      this.takeOver(s);
       if (this.watch(s, true) && s.status === "other-instance") { s.status = s.counter.needsYou ? "needs-you" : "watching"; s.detail = undefined; }
     }
     void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
@@ -330,11 +330,18 @@ export class Controller {
     s.enabled = false; s.status = "off"; s.detail = "another session watches this merge request (/autofix on moves it here)";
     return true;
   }
+  /** Switched on here: every other session of this instance stops the unit that watches the same merge request, and only that one. */
+  private takeOver(winner: Sess) {
+    for (const o of this.s.values()) {
+      if (o === this.root(winner)) continue;
+      for (const u of this.units(o)) if (u.enabled && u.mrKey === winner.mrKey) { this.stopOne(u); u.enabled = false; u.status = "off"; this.emit(o); this.ensureView(u); }
+    }
+  }
   /** Start one added merge request (the session-level enable does it for each in parallel). `take`: the user or agent switched it on. */
   private async startUnit(x: Sess, take = false) {
     const root = this.root(x);
     x.enabled = true; x.followsSession = false; x.abort = new AbortController();
-    try { await this.detect(x); if (take && x.enabled && this.watch(x, true) && x.status === "other-instance") x.status = "watching"; } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
+    try { await this.detect(x); if (take && x.enabled) { this.takeOver(x); if (this.watch(x, true) && x.status === "other-instance") x.status = "watching"; } } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
     if (this.gone(x)) return;
     if (this.d.autoStart) this.schedule(x, 0); // a failed start is retried by the poll
     this.saveStates(root); this.emit(root);
@@ -532,7 +539,8 @@ export class Controller {
   private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent", on?: boolean): Promise<Sess> {
     const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
     if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number)) || (samePath(repo.path, res.repo.path) && root.cr?.number === number)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
-    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
+    // The user's add takes the merge request over (below); the agent's, and a restore, leave it where it is.
+    if (by !== "user" || restoring) for (const o of this.s.values()) if (o !== root && this.units(o).some((u) => u.enabled && u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
     catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
@@ -546,6 +554,7 @@ export class Controller {
     // Added by the user: it is switched on here. The agent does not take a merge request from another session.
     if (!restoring && u.enabled) {
       if (by === "agent" && this.claimedElsewhere(u) !== undefined) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
+      if (by === "user") this.takeOver(u);
       if (this.watch(u, by === "user") && (u.status as Status) === "other-instance") u.status = "watching";
     }
     root.extras.push(u);

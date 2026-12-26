@@ -310,3 +310,12 @@ describe("D1: separate processes", () => {
     expect([...one!, ...two!].sort()).toEqual(Array.from({ length: 300 }, (_, i) => `e${i}`).sort());
   });
 });
+
+describe("D2: the user's add takes over", () => {
+  test("a merge request added in one session moves to the session of the same directory where the user adds it", async () => {
+    const a = w.project("a"); const ia = await w.load(a); w.session("s1", a); w.session("s2", a);
+    await ia.command("s1", "on"); await ia.command("s1", "add 9"); await w.settle();
+    await ia.command("s2", "add 9"); await w.settle();
+    expect(w.messages.filter((m) => m.sessionID === "s2").map((m) => m.text).join("\n")).not.toContain("watched by another session");
+  });
+});
