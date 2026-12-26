@@ -22,6 +22,9 @@ for (const f of pkg.files ?? []) if (f.startsWith("dist/") && !existsSync(f)) fa
 const native = "dist/opencode-autofix-desktop";
 const manifest = readFileSync(`${native}/plugin.toml`, "utf8");
 if (!manifest.includes('id = "opencode-autofix-desktop"') || manifest.includes('version = "0.0.0"\n')) fail(`${native}/plugin.toml has the wrong id or an unstamped version`);
+// By name, opencode 2.6.7 resolves only `./gui-experimental`, and only to a plugin.toml.
+const own = JSON.parse(readFileSync(`${native}/package.json`, "utf8"));
+if (own.name !== "opencode-autofix-desktop" || own.version !== JSON.parse(readFileSync("package.json", "utf8")).version || own.exports["./gui-experimental"] !== "./plugin.toml") fail(`${native}/package.json has the wrong name, version or export`);
 const bad = [...readFileSync(`${native}/init.js`, "utf8").matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1]!).filter((m) => !m.startsWith("@opencode/"));
 if (bad.length) fail(`${native}/init.js requires ${bad.join(", ")}`);
 console.log("smoke: server, tui and gui bundles load; native desktop folder is complete; package exports resolve");

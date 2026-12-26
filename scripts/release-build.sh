@@ -12,6 +12,8 @@ bun run build
 grep -q "VERSION = \"$VERSION\"" dist/opencode-autofix.js || { echo "built bundle does not carry version $VERSION" >&2; exit 1; }
 # npm package
 npm pack --pack-destination "$OUT" >/dev/null
+# the desktop UI of opencode 2.6.7+, published as its own package (scripts/build-native.ts)
+npm pack ./dist/opencode-autofix-desktop --pack-destination "$OUT" >/dev/null
 # single-file bundle (zero runtime dependencies: assert no bare imports remain)
 cp dist/opencode-autofix.js "$OUT/opencode-autofix-$VERSION.bundle.js"
 node -e '

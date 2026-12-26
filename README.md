@@ -9,7 +9,7 @@ An [opencode](https://opencode.ai) plugin that watches the GitLab merge request 
 ## Quick start
 
 1. **Install** (pick one):
-   - Online: `opencode plugin add opencode-autofix` (not verified until the package is published to npm; see docs/DECISIONS.md D3), or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
+   - Online: `opencode plugin add opencode-autofix` (not verified against public npm until the package is published there; see docs/DECISIONS.md D3; desktop 2.6.7 also needs `opencode-autofix-desktop`, [below](#desktop-267)), or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
    - Offline: see `INSTALL-OFFLINE.md` inside `opencode-autofix-<version>-offline.zip`.
 2. **Log in** (once per GitLab host): `opencode-autofix login gitlab.example.com` and paste a personal access token with scope `api`, or use `glab auth login`, or OAuth. Details: [docs/AUTH.md](docs/AUTH.md).
 3. **Toggle**: in an opencode session on a branch that has an open merge request, run `/autofix on`. `/autofix status` shows what it sees, `/autofix off` stops it.
@@ -30,13 +30,21 @@ A "Merge request" section shows the MR of the current branch: state icon (open g
 
 ### Desktop 2.6.7
 
-This app is native and has its own plugin format, so its UI is a second folder. List both in the **global** `opencode.json`, then restart the app and click **Enable** when it asks about `opencode-autofix-desktop` (it asks for one thing: calling this plugin on the server):
+This app is native and has its own plugin format, so its UI is a second package, `opencode-autofix-desktop`. List both in the **global** `~/.config/opencode/opencode.json`, at the same version:
+
+```json
+{ "plugins": ["opencode-autofix", "opencode-autofix-desktop"] }
+```
+
+(Both names work once the two packages are published to npm; see docs/DECISIONS.md D16.) Without npm, list the package folder and the desktop folder inside it by absolute path:
 
 ```json
 { "plugins": ["/absolute/path/to/opencode-autofix", "/absolute/path/to/opencode-autofix/dist/opencode-autofix-desktop"] }
 ```
 
-The panel is under the side panel's **Merge request** button (or its `+`); settings are under **Settings → Auto-Fix**. The log still calls the package's `.cjs` bundle legacy: that bundle is what older desktops use. Do not add the second folder on a 2.4 desktop.
+Then quit and reopen the app, and click **Enable** when it asks about "Auto-Fix" (it asks for one thing: calling this plugin on the server; the question can take half a minute). In a session, open the side panel and choose **Merge request**; settings are under **Settings → Auto-Fix**. The log still calls the main package's `.cjs` bundle legacy: older desktops use it.
+
+Desktop 2.4.x needs only `opencode-autofix`. If the second name is listed there too (a config shared between machines), 2.4.4 logs "Plugin entrypoint not found" for it and the panel still works.
 
 ## Commands
 

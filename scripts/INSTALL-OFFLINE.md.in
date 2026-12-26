@@ -39,7 +39,7 @@ grep -i autofix ~/.local/share/opencode/log/opencode.log | grep "loading plugin"
 ```
 One of the lines must end its `id=` path with `opencode-autofix-desktop`. The warning about a "legacy Electron .cjs GUI bundle" is expected: older desktops use that file.
 
-Do not add the second entry on a 2.4 desktop.
+A 2.4 desktop does not need the second entry.
 
 ## Sidebar section (terminal UI and desktop app)
 - Terminal UI: the `tui` folder above adds the section to the session sidebar.

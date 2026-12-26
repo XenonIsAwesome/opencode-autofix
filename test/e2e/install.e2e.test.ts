@@ -12,7 +12,7 @@ import { startRig, waitFor, type Rig } from "../harness/opencode";
 const BIN = process.env.OPENCODE_BIN;
 const PORT = Number(process.env.RIG_PORT ?? 4660);
 const REL = "release";
-const find = (suffix: string) => { const f = existsSync(REL) ? readdirSync(REL).find((n) => n.endsWith(suffix)) : undefined; if (!f) throw new Error(`run scripts/release-build.sh first (no *${suffix} in ${REL}/)`); return join(REL, f); };
+const find = (suffix: string) => { const f = existsSync(REL) ? readdirSync(REL).find((n) => n.endsWith(suffix) && !n.startsWith("opencode-autofix-desktop-")) : undefined; if (!f) throw new Error(`run scripts/release-build.sh first (no *${suffix} in ${REL}/)`); return join(REL, f); };
 
 const variants: Record<string, (repo: string) => void> = {
   "single-file bundle": (repo) => { mkdirSync(join(repo, ".opencode", "plugins"), { recursive: true }); cpSync(find(".bundle.js"), join(repo, ".opencode", "plugins", "opencode-autofix.js")); },
