@@ -72,6 +72,10 @@ Also: the handled list was read and written without a lock, the conflict counter
 
 **Not changed.** As before this work, if the forge cannot be reached or the login has expired at the moment a session is restored, autofix stays off for it until a command.
 
+**Waiting events and restarts.** Most events are detected again from the forge after a restart. A passed pipeline and an approval notice are only a change since the last poll, so these two are saved in the merge request's state while they wait for the session, and removed when claimed.
+
+**Desktop settings tests.** The model behind the desktop Auto-Fix settings and Muted view (`src/ui/model.ts`) and the server calls they make have unit tests; the Solid views in `src/gui.tsx` have none and were checked by hand on desktop 2.4.4.
+
 ## D16 — Desktop UI for opencode 2.6.7 (2026-12-26)
 **Two folders, not one export.** 2.4.x accepts only `.js`/`.cjs` for `./gui-experimental` and 2.6.7 only a `plugin.toml`; both resolve the export the same way, so one package entry cannot serve both (read from the loader source). The old export is unchanged and 2.6.7 users add `dist/opencode-autofix-desktop` as a second plugin (owner decision). Code is in `src/native/`, shares `src/ui/model.ts`, and keeps every setting in the server plugin through the RPC. Its only capability is `server-rpc`.
 

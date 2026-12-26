@@ -249,3 +249,29 @@ describe("D10: upgrading from 0.0.8", () => {
     expect(w.delivered()).toHaveLength(1); expect(w.delivered()[0]!.text).toContain("new reply");
   });
 });
+
+describe("D1: waiting through a restart", () => {
+  /** Autofix on with a running pipeline and a busy session; `change` happens, is polled, and opencode restarts before the session is idle again. */
+  async function restartWhileBusy(change: () => void) {
+    w.gitlab.pipelines = [{ id: 5, sha: "sha1", status: "running", web_url: "http://p/5" }];
+    const a = w.project("a"); let ia = await w.load(a); w.session("s1", a);
+    await ia.command("s1", "on"); await w.settle();
+    await w.broadcast("session.execution.started", "s1");
+    change(); bump(); await ia.command("s1", "poll"); await w.settle(); await ia.command("s1", "poll"); await w.settle();
+    expect(w.delivered()).toHaveLength(0);
+    w.restart(); ia = await w.load(a);
+    const poll = async () => { await w.broadcast("session.execution.succeeded", "s1"); for (let i = 0; i < 2; i++) { await ia.command("s1", "poll"); await w.settle(); } };
+    await poll();
+    return { poll };
+  }
+  test("a passed pipeline still arrives, once", async () => {
+    const t = await restartWhileBusy(() => { w.gitlab.pipelines[0]!.status = "success"; });
+    await t.poll();
+    expect(w.delivered()).toHaveLength(1); expect(w.delivered()[0]!.text).toContain("passed");
+  });
+  test("an approval still arrives, once", async () => {
+    const t = await restartWhileBusy(() => { w.gitlab.approved = true; });
+    await t.poll();
+    expect(w.delivered()).toHaveLength(1); expect(w.delivered()[0]!.text).toContain("approved");
+  });
+});

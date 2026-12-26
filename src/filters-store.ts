@@ -31,14 +31,19 @@ export function makeFilters(store: JsonStore, load: (dir: string | undefined) =>
   return {
     list, rules, resend,
     errors: (dir: string | undefined) => rules(dir).errors,
-    /** Adds an app rule. The same rule twice is one rule, and stays whoever's it was. */
+    /** Adds an app rule. The same rule twice is one rule; when the user adds one the agent made, it becomes the user's, so the agent cannot remove it. */
     add(type: string, value: unknown, by: "user" | "agent"): { rule: FilterRule; added: boolean } {
       const norm = normalizeRule(type, value);
       if ("error" in norm) throw new Error(norm.error);
       let result: { rule: AppRule; added: boolean } | undefined;
       change((s) => {
         const same = s.rules.find((r) => r.type === norm.type && r.value === norm.value);
-        if (same) { result = { rule: same, added: false }; return false; }
+        if (same) {
+          const claimed = by === "user" && same.by === "agent";
+          if (claimed) same.by = "user";
+          result = { rule: same, added: false };
+          return claimed;
+        }
         if (s.rules.length >= MAX_APP_RULES) throw new Error(`there are already ${MAX_APP_RULES} rules; remove some first`);
         const rule = { id: `a${s.next++}`, ...norm, by };
         s.rules.push(rule);

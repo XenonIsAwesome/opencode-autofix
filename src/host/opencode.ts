@@ -103,7 +103,8 @@ export function createPlugin() {
       const filterView = (sessionID?: string) => {
         let directory = home;
         if (sessionID) { try { directory = controller.dirOf(sessionID); } catch { /* not known: this instance's project */ } }
-        return json({ rules: filters.list(directory), resend: filters.resend(directory), errors: filters.errors(directory), events: EVENT_TYPES, authors: persist.authors(), muted: [...persist.muted().items].reverse(), mutedTotal: persist.muted().total });
+        return json({ rules: filters.list(directory), resend: filters.resend(directory), // A config file's unusable entries are left out of the rules, so they are only known from loading: the panels show them too.
+          errors: [...filters.errors(directory), ...load(directory).errors.filter((e) => /^(filters|resend)\b/.test(e))], events: EVENT_TYPES, authors: persist.authors(), muted: [...persist.muted().items].reverse(), mutedTotal: persist.muted().total });
       };
       const filterText = (sessionID: string) => {
         const directory = controller.dirOf(sessionID);

@@ -184,9 +184,19 @@ describe("muting in a session", () => {
     writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { text: ["/(/"] } }));
     await ia.command("s1", "status");
     expect(w.messages.at(-1)!.text).toContain("invalid regular expression /(/");
-    expect((await ia.rpc.filters!({ sessionID: "s1" })).errors).toBeDefined();
+    expect((await ia.rpc.filters!({ sessionID: "s1" })).errors.join("\n")).toContain("invalid regular expression /(/");
     await ia.command("s1", "mute text /(/");
     expect(w.messages.at(-1)!.text).toContain("invalid regular expression");
+  });
+  test("F17: a rule the agent added becomes the user's when the user adds it too", async () => {
+    await ia.tool("autofix_add_filter", "s1", { type: "user", value: "bob" });
+    await ia.command("s1", "mute user bob");
+    expect(await ia.tool("autofix_remove_filter", "s1", { id: "a1" })).toContain("only the user can remove it");
+  });
+  test("F6: nested counts of an empty group compile at once", () => {
+    const start = performance.now();
+    for (const p of ["(((){1000}){1000}){1000}", "((((){1000}){1000}){1000}){1000}", "((^{0}){1000}){1000}"]) compilePattern(p);
+    expect(performance.now() - start).toBeLessThan(500);
   });
   test("F8 and F13: commands list rules with ids and change only the app's", async () => {
     writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { users: ["ci-helper"] } }));
