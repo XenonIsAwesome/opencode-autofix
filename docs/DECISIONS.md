@@ -75,3 +75,5 @@ Also: the handled list was read and written without a lock, the conflict counter
 **Waiting events and restarts.** Most events are detected again from the forge after a restart. A passed pipeline and an approval notice are only a change since the last poll, so these two are saved in the merge request's state while they wait for the session, and removed when claimed.
 
 **Desktop settings tests.** The model behind the desktop Auto-Fix settings and Muted view (`src/ui/model.ts`) and the server calls they make have unit tests; the Solid views in `src/gui.tsx` have none and were checked by hand on desktop 2.4.4.
+
+**Fork merge requests.** A fork branch's merge request that lives upstream is now keyed by the upstream project, the same key as when it is added by address, so only one session watches it. State saved under the old key (the fork's path) is carried over, so nothing is resent.

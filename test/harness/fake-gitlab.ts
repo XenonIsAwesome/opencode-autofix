@@ -5,6 +5,8 @@ export interface FakeWorld {
   /** Fault injection: every request answers this status (with Retry-After when set) until cleared. */
   fault?: { status: number; retryAfter?: number }; faultHits?: number[];
   approved?: boolean; approvalsFail?: boolean;
+  /** the session's project g/p is a fork of g/up, which holds the merge request */
+  fork?: boolean;
   /** accounts for GET /users/:id (by id); an unknown id answers 404 */
   users?: Record<number, { username: string; bot?: boolean }>;
   /** answers of the discussions endpoint are held back this long (ms) */
@@ -24,6 +26,13 @@ export function startFakeGitLab(w: FakeWorld, port = 0) {
       // Any other merge request number behaves like a copy of the first one (own title and branch), so a session can hold several.
       const other = /^\/projects\/1\/merge_requests\/(\d+)(\/.*)?$/.exec(p); const extra = other && Number(other[1]) !== w.mr.iid ? Number(other[1]) : undefined;
       if (extra !== undefined && other) p = `/projects/1/merge_requests/${w.mr.iid}${other[2] ?? ""}`;
+      if (w.fork) {
+        if (p === "/projects/g%2Fp") return Response.json({ id: 1, forked_from_project: { id: 2, path_with_namespace: "g/up" } });
+        if (p === "/projects/g%2Fup") return Response.json({ id: 2 });
+        if (p === "/projects/1/merge_requests") return Response.json([]);
+        if (p === "/projects/2/merge_requests") return Response.json(u.searchParams.get("source_branch") === w.mr.source_branch ? [w.mr] : []);
+        p = p.replace(/^\/projects\/2\//, "/projects/1/");
+      }
       w.calls.push(`${req.method} ${p}`);
       if (w.fault) { (w.faultHits ??= []).push(Date.now()); return new Response("{}", { status: w.fault.status, headers: w.fault.retryAfter ? { "retry-after": String(w.fault.retryAfter) } : {} }); }
       const j = (o: any) => Response.json(o);

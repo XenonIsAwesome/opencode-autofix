@@ -531,7 +531,7 @@ export class Controller {
   }
   private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent", on?: boolean): Promise<Sess> {
     const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
+    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number)) || (samePath(repo.path, res.repo.path) && root.cr?.number === number)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
     for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
@@ -566,7 +566,11 @@ export class Controller {
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no MR for this branch"; return; }
-      const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
+      // Keyed by the project the merge request belongs to (a fork's branch may have it upstream), as an added one is: one merge request, one claim.
+      const upstream = !samePath((s.pinned ? (s.pinnedRepo ?? res.repo) : cr.repo).path, res.repo.path);
+      const project = s.pinned ? (s.pinnedRepo ?? res.repo) : cr.repo;
+      const key = upstream ? `${project.host}/${project.path}!${cr.number}` : res.mrKey(cr.number);
+      if (upstream && !s.pinned && s.mrKey !== key) this.carryOver(res.mrKey(cr.number), key);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); for (const e of st.waiting ?? []) s.queue.push(e); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
@@ -577,6 +581,13 @@ export class Controller {
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
       s.detail = undefined;
     } catch (e) { this.fail(s, e); }
+  }
+
+  /** A fork branch's upstream merge request used to be saved under the fork's path: what was handled there stays handled. */
+  private carryOver(from: string, to: string) {
+    const old = this.d.persist.getMr(from);
+    if (!old.handled.length && !old.threads) return;
+    this.updateMr(to, (st) => { if (!st.handled.length && !st.threads) Object.assign(st, old); });
   }
 
   /** An open merge request: a later merge or close is a new one to report. */
