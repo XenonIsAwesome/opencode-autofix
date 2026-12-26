@@ -29,14 +29,26 @@ A "Merge request" section shows the MR of the current branch: state icon (open g
 
 ## Commands
 
-`/autofix [on [iid]|off [iid]|status|default on|off|poll|resume|mr <iid>|add <iid|group/project!iid|address>|remove <iid|group/project!iid>|login|logout|auth status]`
+`/autofix [on [iid]|off [iid]|status|default on|off|poll|resume|mr <iid>|add <iid|group/project!iid|address>|remove <iid|group/project!iid>|filter|mute user|event|bots|text …|unmute <id>|resend reopen|edit on|off|login|logout|auth status]`
 
-- **Autofix on by default**: `/autofix default on` (or the desktop settings, General › Auto-Fix; the TUI sidebar dots menu; `autofix.defaultEnabled` in the config) makes every branch you have not chosen for start with autofix on. A branch you turned off stays off.
+- **Autofix on by default**: `/autofix default on` (or the desktop settings, Auto-Fix section; the TUI sidebar dots menu; `autofix.defaultEnabled` in the config) makes every branch you have not chosen for start with autofix on. A branch you turned off stays off.
 - **Merge requests of other projects**: `/autofix add group/project!12` (or paste the web address, or use "+ add merge request" in the TUI sidebar / "Add merge request" in the desktop panel) adds a merge request of any project on the same GitLab host to the view; "Stop watching" in the dots menu or `/autofix remove group/project!12` drops it. The agent itself can only add its own project's merge requests unless you list more under `watch.allowedProjects` ([Configuration](docs/CONFIG.md)).
+
+## Muting notifications
+
+Mute what you do not want the agent to be woken for: an event type, all bots, one user, or a text or `/pattern/`. The sidebar, CI indicator and comments still show everything.
+
+- Terminal UI: the sidebar's `···` menu, **Filters...**. **Muted** there lists what is muted and what it caught; `ctrl+d` unmutes the selected line.
+- Desktop: the **Auto-Fix** section of Settings (the gear button in the merge request panel opens it); **View muted** has the unmute buttons.
+- Anywhere: `/autofix mute user renovate-bot`, `/autofix mute event ci-passed`, `/autofix mute bots`, `/autofix mute text coverage report`, `/autofix filter`, `/autofix unmute <id>`.
+
+A comment thread is sent to the agent once, and again only for a new reply. `/autofix resend reopen|edit on` sends it again when it is reopened or edited. Config keys are in [Configuration](docs/CONFIG.md).
+
+The desktop app of opencode 2.6.7 does not load this plugin's desktop UI (commands and delivery work); see [Compatibility](docs/COMPATIBILITY.md).
 
 ## What the agent can do
 
-Only through the plugin's own tools: `autofix_mr_status`, `autofix_job_log`, `autofix_reply`, `autofix_resolve_thread`, `autofix_comment` (each takes an optional `mr` for a merge request added to the session: its number, or `group/project!number` when it is in another project), `autofix_enable` / `autofix_disable` (turn autofix on or off when the user asks, for all merge requests of the conversation or one), and `autofix_add_mr` / `autofix_remove_mr` to watch other merge requests in the same conversation. Every comment it writes carries a hidden marker so the plugin never reacts to its own words.
+Only through the plugin's own tools: `autofix_mr_status`, `autofix_job_log`, `autofix_reply`, `autofix_resolve_thread`, `autofix_comment` (each takes an optional `mr` for a merge request added to the session: its number, or `group/project!number` when it is in another project), `autofix_enable` / `autofix_disable` (turn autofix on or off when the user asks, for all merge requests of the conversation or one), `autofix_list_filters` / `autofix_add_filter` / `autofix_remove_filter` (it can remove only rules it added, and you are told of every change), and `autofix_add_mr` / `autofix_remove_mr` to watch other merge requests in the same conversation. Every comment it writes carries a hidden marker so the plugin never reacts to its own words.
 
 ## More
 

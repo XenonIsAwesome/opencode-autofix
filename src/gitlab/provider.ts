@@ -16,6 +16,8 @@ export class GitLabProvider implements ForgeProvider {
   readonly capabilities: ProviderCapabilities = { detailedMergeStatus: true, headPipeline: true, etag: false, resolveThread: true };
   private ids = new Map<string, { id: number; forkedFrom?: { id: number; path: string } }>();
   private me?: { id: number; username: string };
+  private bots = new Map<string, boolean>(); // answers of GitLab
+  private botRetry = new Map<string, number>(); // when a user that could not be read may be asked about again
   constructor(private http: Http, readonly baseUrl: string) {}
 
   private async user() {
@@ -23,6 +25,20 @@ export class GitLabProvider implements ForgeProvider {
     return this.me as { id: number; username: string };
   }
   async currentUser() { return (await this.user()).username as string; }
+
+  /** `GET /users/:id` says `bot`; when it cannot be read or has no such field, the names GitLab gives token bots decide, and it is asked again later. */
+  async isBot(user: { id?: number; username: string }): Promise<boolean> {
+    const known = this.bots.get(user.username);
+    if (known !== undefined) return known;
+    const byName = /^(project|group)_\d+_bot(\d*|_[0-9a-z]+)$/i.test(user.username);
+    if (user.id === undefined || Date.now() < (this.botRetry.get(user.username) ?? 0)) return byName;
+    try {
+      const { data } = await this.http.request("GET", `/users/${user.id}`);
+      if (typeof data?.bot === "boolean") { this.bots.set(user.username, data.bot); return data.bot; }
+    } catch { /* not permanent: asked again after the pause */ }
+    this.botRetry.set(user.username, Date.now() + 5 * 60_000);
+    return byName;
+  }
 
   private async project(repo: RepoRef) {
     let p = this.ids.get(repo.path);
@@ -84,14 +100,14 @@ export class GitLabProvider implements ForgeProvider {
     try {
       const a = (await this.http.request("GET", `/projects/${proj.id}/merge_requests/${number}/approvals`)).data;
       cr.approved = !!a.approved;
-    } catch { /* approvals are optional (CE has no approval rules on some versions) */ }
+    } catch { /* unknown: approvals are optional (CE has no approval rules on some versions), and a failed read must not read as "not approved" */ }
     return cr;
   }
 
   private mapMr(repo: RepoRef, m: any): ChangeRequest {
     const state = m.state === "merged" ? "merged" : m.state === "closed" ? "closed" : "open";
     const conflicts = m.detailed_merge_status ? m.detailed_merge_status === "conflict" : m.has_conflicts ?? m.merge_status === "cannot_be_merged";
-    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), mergeCheckPending: ["checking", "unchecked", "preparing"].includes(m.detailed_merge_status) || ["checking", "unchecked"].includes(m.merge_status) || undefined, approved: false, commentCount: typeof m.user_notes_count === "number" ? m.user_notes_count : undefined, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
+    return { repo, number: m.iid, title: m.title, url: m.web_url, state, sourceBranch: m.source_branch, targetBranch: m.target_branch, headSha: m.sha ?? m.diff_refs?.head_sha ?? "", updatedAt: m.updated_at, hasConflicts: !!(m.has_conflicts ?? conflicts), mergeCheckPending: ["checking", "unchecked", "preparing"].includes(m.detailed_merge_status) || ["checking", "unchecked"].includes(m.merge_status) || undefined, commentCount: typeof m.user_notes_count === "number" ? m.user_notes_count : undefined, headPipelineId: m.head_pipeline?.id ?? m.pipeline?.id };
   }
 
   async listPipelines(repo: RepoRef, number: number): Promise<Pipeline[]> {
@@ -142,7 +158,7 @@ export class GitLabProvider implements ForgeProvider {
       out.push({
         id: d.id, resolvable: !!first.resolvable, resolved: first.resolvable ? notes.every((n) => !n.resolvable || n.resolved) : false,
         file: first.position?.new_path ?? first.position?.old_path, line: first.position?.line_range?.start?.new_line ?? first.position?.new_line ?? first.position?.old_line ?? undefined, endLine: first.position?.line_range?.end?.new_line ?? first.position?.line_range?.end?.old_line ?? undefined,
-        notes: notes.map((n) => ({ id: n.id, author: n.author?.username ?? "", name: typeof n.author?.name === "string" && n.author.name ? n.author.name : undefined, avatarUrl: this.avatar(n.author?.avatar_url), body: this.http.redactText(String(n.body ?? "")), updatedAt: n.updated_at, isSelf: n.author?.username === me })),
+        notes: notes.map((n) => ({ id: n.id, author: n.author?.username ?? "", authorId: typeof n.author?.id === "number" ? n.author.id : undefined, name: typeof n.author?.name === "string" && n.author.name ? n.author.name : undefined, avatarUrl: this.avatar(n.author?.avatar_url), body: this.http.redactText(String(n.body ?? "")), updatedAt: n.updated_at, isSelf: n.author?.username === me })),
       });
     }
     return out;

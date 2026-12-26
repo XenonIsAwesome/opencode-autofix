@@ -19,7 +19,7 @@ import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js";
 import { AutofixRpc, RPC_EVENT } from "./rpc";
-import { canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, metaParts, mrEnabled, mrIcon, mrName, mrRef } from "./ui/model";
+import { canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, EVENT_LABELS, isFilterView, metaParts, mrEnabled, mrIcon, mrName, mrRef, mutedGroups, mutedLine, mutedRuleTitle, recentAuthors, RESEND_LABELS, ruleSwitch, sourceText, type FilterView } from "./ui/model";
 import type { MrEntry, Summary } from "./core/view";
 const logTo = process.env.OPENCODE_AUTOFIX_TUI_LOG;
 const log = (m: string) => { if (logTo) try { appendFileSync(logTo, `${new Date().toISOString()} ${m}\n`); } catch { /* ignore */ } };
@@ -40,6 +40,79 @@ function openUrl(url: string) {
 
 const UNDERLINE = 8; // opentui text attribute bit (TextAttributes.UNDERLINE); a literal so this file imports nothing from opentui
 
+const box = (on: boolean) => (on ? "[x]" : "[ ]");
+
+/**
+ * The Muted panel, reached from the filters dialog: one list of the rules in force, each with what it recently muted under it. `ctrl+d` unmutes the selected line; choosing
+ * a line asks first (the only way on an opencode whose dialogs have no key actions). Escape goes back.
+ */
+async function mutedDialog(ctx: any, state: () => FilterView, unmute: (id: string) => Promise<void>, say: (message: string, variant?: string) => void) {
+  let at = 0; // the cursor stays where it was after an unmute
+  for (;;) {
+    const view = state();
+    const options = mutedGroups(view).flatMap(({ rule, events }) => [
+      { title: mutedRuleTitle(rule), description: sourceText(rule), value: `rule:${rule.id}` },
+      ...events.map((m, i) => ({ title: `  ↳ ${mutedLine(m)}`, description: "", value: `log:${rule.id}:${i}` })),
+    ]);
+    if (!options.length) options.push({ title: "Nothing is muted", description: "", value: "none" });
+    let trigger!: (value: string) => void;
+    const keyed = new Promise<string>((done) => { trigger = done; });
+    ctx.ui.dialog.set?.({ size: "large" });
+    const chosen = ctx.ui.dialog.select({ title: "Muted (ctrl+d unmutes, esc goes back)", options, current: options[Math.min(at, options.length - 1)]!.value, actions: [{ bind: "ctrl+d", title: "unmute", onTrigger: (value: string) => trigger(value) }] });
+    const picked = await Promise.race([chosen.then((value: unknown) => ({ value, key: false })), keyed.then((value) => ({ value, key: true }))]);
+    if (typeof picked.value !== "string") return;
+    at = Math.max(0, options.findIndex((o) => o.value === picked.value));
+    // A rule's line, or one of the events under it: both stand for the rule. Rule ids may contain colons.
+    const id = picked.value.startsWith("log:") ? picked.value.slice(4, picked.value.lastIndexOf(":")) : picked.value.slice(5);
+    const rule = view.rules.find((r) => r.id === id);
+    if (!rule) continue;
+    if (rule.source !== "app") { say(`Set in the ${sourceText(rule).replace(", read-only", "")}: change it there.`, "info"); continue; }
+    if (picked.key || await ctx.ui.dialog.confirm?.({ title: `Unmute ${mutedRuleTitle(rule)}?`, message: "What it matches reaches the agent again from now on." })) await unmute(rule.id);
+  }
+}
+
+/**
+ * The filters dialog: every rule type, both resend switches, recent authors and what was muted. A list that opens again after each change, until
+ * it is closed.
+ */
+export async function filtersDialog(ctx: any, api: { get(): Promise<FilterView>; change(input: Record<string, unknown>): Promise<FilterView> }) {
+  const say = (message: string, variant = "warning") => ctx.ui.toast.show({ title: "autofix", message: message.slice(0, 200), variant, duration: 6000 });
+  let view = await api.get();
+  const change = async (input: Record<string, unknown>) => { try { view = await api.change(input); } catch (e: any) { say(String(e?.message ?? e)); } };
+  const prompt = ctx.ui.dialog.prompt?.bind(ctx.ui.dialog);
+  for (;;) {
+    const onOff = (value: string, title: string, type: "event" | "bots", rule: string) => {
+      const s = ruleSwitch(view, type, rule);
+      return { title: `${box(s.on)} ${title}`, description: s.locked ?? (s.agent ? "added by the agent" : undefined), value };
+    };
+    const options = [
+      ...view.events.map((e) => onOff(`event:${e}`, `Mute: ${EVENT_LABELS[e] ?? e}`, "event", e)),
+      onOff("bots", "Mute: all bots", "bots", ""),
+      ...(["onReopen", "onEdit"] as const).map((k) => ({ title: `${box(view.resend[k])} ${RESEND_LABELS[k]}`, value: `resend:${k}` })),
+      { title: `Muted (${view.rules.length})...`, description: "what is muted, and unmute it", value: "muted" },
+      ...(prompt ? [{ title: "Mute a user...", value: "add:user" }, { title: "Mute a text...", description: "a phrase, or /regular expression/", value: "add:text" }] : []),
+      ...recentAuthors(view).filter((a) => !a.muted).slice(0, 8).map((a) => ({ title: `Mute @${a.username}`, description: `recent author, ${a.kind}`, value: `author:${a.username}` })),
+      ...view.errors.map((e, i) => ({ title: `! ${e}`, value: `error:${i}` })),
+    ];
+    const pick = await ctx.ui.dialog.select({ title: "Autofix filters: muted events never reach the agent (esc to close)", options });
+    if (typeof pick !== "string") return;
+    const [kind, ...rest] = pick.split(":"); const arg = rest.join(":");
+    if (kind === "event" || kind === "bots") {
+      const s = ruleSwitch(view, kind, arg);
+      if (s.locked) say(`Set in the ${s.locked.replace(", read-only", "")}: change it there.`, "info");
+      else await change(s.on ? { remove: s.id } : { add: { type: kind, value: arg } });
+    } else if (kind === "resend") await change({ resend: { [arg]: !view.resend[arg as "onReopen" | "onEdit"] } });
+    else if (kind === "rule") {
+      const r = view.rules.find((x) => x.id === arg);
+      if (r?.source === "app") await change({ remove: r.id }); else if (r) say(`Set in the ${sourceText(r).replace(", read-only", "")}: change it there.`, "info");
+    } else if (kind === "add") {
+      const value = await prompt({ title: arg === "user" ? "Mute a user" : "Mute a text", description: arg === "user" ? "Their user name: threads they start are muted" : "Threads whose first comment contains it. /pattern/ is a regular expression", placeholder: arg === "user" ? "renovate-bot" : "coverage report" });
+      if (typeof value === "string" && value.trim()) await change({ add: { type: arg, value: value.trim() } });
+    } else if (kind === "author") await change({ add: { type: "user", value: arg } });
+    else if (kind === "muted") { await mutedDialog(ctx, () => view, (id) => change({ remove: id }), say); ctx.ui.dialog.set?.({ size: "medium" }); }
+  }
+}
+
 // Sidebar section: one row per merge request: [branch icon] [title / +add -del #iid] [dots / CI circle].
 // Click the title to open the MR, the dots for the menu, the CI circle for the checks panel.
 export function MrSection(props: { ctx: any; sessionID: string }) {
@@ -48,7 +121,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
   const [sum, setSum] = createSignal<Summary | undefined>();
   const [phase, setPhase] = createSignal(false);
   const loc = () => ({ location: ctx.location?.directory ? { directory: ctx.location.directory } : undefined });
-  const rpc = () => { const c = ctx.client.rpc(AutofixRpc); return { summary: (i: any) => c.summary(i, loc()), setEnabled: (i: any) => c.setEnabled(i, loc()), settings: () => c.settings({}, loc()), setSettings: (i: any) => c.setSettings(i, loc()), addMr: (i: any) => c.addMr(i, loc()), removeMr: (i: any) => c.removeMr(i, loc()) }; };
+  const rpc = () => { const c = ctx.client.rpc(AutofixRpc); return { summary: (i: any) => c.summary(i, loc()), setEnabled: (i: any) => c.setEnabled(i, loc()), settings: () => c.settings({}, loc()), setSettings: (i: any) => c.setSettings(i, loc()), addMr: (i: any) => c.addMr(i, loc()), removeMr: (i: any) => c.removeMr(i, loc()), filters: (i: any) => c.filters(i, loc()), changeFilters: (i: any) => c.changeFilters(i, loc()) }; };
   const refresh = () => { void rpc().summary({ sessionID: props.sessionID }).then((r: Summary) => { log("summary ok " + JSON.stringify(r).slice(0, 200)); setSum(r); }).catch((e: unknown) => log("summary failed " + JSON.stringify(e, Object.getOwnPropertyNames(e as object)).slice(0, 400))); };
   refresh();
   const poll = setInterval(refresh, 15_000);
@@ -66,6 +139,8 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
     // The default is a setting of the plugin, not of this MR: offered here because the TUI has no settings page. An old plugin version has no such call, so the item is left out.
     let dflt: boolean | undefined;
     try { dflt = (await rpc().settings())?.defaultEnabled; } catch { /* older plugin: no setting */ }
+    let filterable = false;
+    try { filterable = isFilterView(await rpc().filters({ sessionID: props.sessionID })); } catch { /* older plugin: no filters */ }
     const pick = await ctx.ui.dialog.select({
       title: `MR ${mrName(e.mr)}`,
       options: [
@@ -73,6 +148,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
         { title: "Copy Link", value: "copy" },
         ...(canEnable(e) ? [{ title: `[${on ? "x" : " "}] Auto-Fix`, description: on ? "on for this MR" : "off for this MR", value: "toggle" }] : []),
         ...(typeof dflt === "boolean" ? [{ title: `[${dflt ? "x" : " "}] Auto-Fix on by default`, description: "for every branch you have not chosen for yet", value: "default" }] : []),
+        ...(filterable ? [{ title: "Filters...", description: "what reaches the agent", value: "filters" }] : []),
         ...(e.mr.added ? [{ title: "Stop watching this MR", description: "remove it from this list", value: "remove" }] : []),
         { title: "Add a merge request...", description: "from this or another project", value: "add" },
       ],
@@ -83,6 +159,7 @@ export function MrSection(props: { ctx: any; sessionID: string }) {
     else if (pick === "default") { await rpc().setSettings({ defaultEnabled: !dflt }); ctx.ui.toast.show({ title: "autofix", message: !dflt ? "Auto-Fix now starts on by itself for branches you have not chosen for" : "Auto-Fix no longer starts by itself", variant: "info", duration: 4000 }); }
     else if (pick === "remove") await run(() => rpc().removeMr({ sessionID: props.sessionID, ref: mrRef(e.mr) }));
     else if (pick === "add") await add();
+    else if (pick === "filters") await filtersDialog(ctx, { get: () => rpc().filters({ sessionID: props.sessionID }), change: (i) => rpc().changeFilters({ sessionID: props.sessionID, ...i }) });
   };
   /** Run a call that may be refused (unknown project, no access, not allowed): show the reason instead of failing silently. */
   const run = async (f: () => Promise<Summary>) => {

@@ -12,6 +12,10 @@ export const AutofixRpc = {
     settings: { input: obj(), output: obj() },
     /** Change a setting. Stored in the plugin's state, so it applies to every project without editing a config file. */
     setSettings: { input: obj({ defaultEnabled: { type: "boolean" } }), output: obj() },
+    /** The muting rules, resend switches, recent comment authors and recently muted events (what the filter panels show). */
+    filters: { input: obj({ sessionID: { type: "string" } }), output: obj() },
+    /** Add or remove a rule made in the app, or set a resend switch. Config-file rules cannot be changed. */
+    changeFilters: { input: obj({ sessionID: { type: "string" }, add: { type: "object" }, remove: { type: "string" }, resend: { type: "object" } }), output: obj() },
     /** Add a merge request to a session's list: number, `group/project!number` or web address. The user may add any project of the host. */
     addMr: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID", "ref"]), output: obj() },
     /** Remove a merge request that was added to a session (by its `ref`). */

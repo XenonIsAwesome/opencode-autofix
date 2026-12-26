@@ -14,6 +14,8 @@ Generated from real runs; combinations that were not run are listed with the rea
 - All five GitHub Actions workflows are written and pass actionlint, but none has run on GitHub. The release workflow's steps were exercised locally (tag check, notes extraction, scripts/release-build.sh, install test).
 - TUI and desktop end-to-end runs are not automated in CI: the terminal-UI (Xvfb, GNOME Terminal, xdotool) and desktop (Electron) rigs exist as scripts (scripts/ui-rig.sh, scripts/desktop-rig.sh) and were used for the screenshots in docs/img, but no workflow drives them yet.
 - opencode 2.1.4, 2.2.7, 2.3.2 and 2.4.4: server-level e2e (autofix, 6 tests) run locally only; resilience, install and real-GitLab suites on those versions run on GitHub only.
+- opencode 2.6.7 desktop: the notification scenarios were not run end to end there (the plugin UI does not load, and the native app has no automation). Server delivery under it was checked by hand once.
+- Desktop end-to-end scenarios are not automated on any version; desktop UI was driven by hand on 2.4.4.
 
 ## Notes
 
@@ -22,5 +24,6 @@ Generated from real runs; combinations that were not run are listed with the rea
 - MR updated_at does not change when a note is added (all versions); ETag conditional requests return 304 (all versions); no RateLimit-* headers on any instance.
 - A real bug was found by the resilience e2e and fixed: an HTTP 429/5xx during repository resolution did not trigger backoff.
 - Scripted mock model, not a real LLM: the tests prove the plugin's plumbing, not the quality of an agent's fixes.
+- Real GitLab 16.0.10 and 19.6.2 (2026-12-26, test/gitlab/notes.int.test.ts): an edit changes a note's updated_at on both; resolve and unresolve change it on 19.6.2 only; a push does not; note ids are stable. Access token and service account users are reported bot=true.
 
 Raw data: docs/test-data/.

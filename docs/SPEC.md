@@ -59,6 +59,10 @@ When autofix is on for an MR, each event below is turned into a message to the a
 | MR merged or closed | Notice | Nothing. The plugin stops watching it and tells the user: the branch's own MR is switched off (the added MRs that are still open keep going), an added MR is dropped from the list |
 | MR approved or approval removed | Notice | Nothing. Informational only |
 
+**Once each (OCAF-7).** An event reaches one session once. Each project directory has its own plugin instance in one opencode process, so only the instance of a session's own directory watches for it, and a merge request is watched by one session: the one switched on most recently (restoring after a restart never takes it over). A review thread is delivered when it is new or has a new reply; editing, resolving, reopening and pushing do not resend it unless `resend.onReopen` or `resend.onEdit` is on. Approval notices are only made from a successful read of the approvals.
+
+**Filters (OCAF-8).** Muted events are never delivered and do not wake the agent; the sidebar, counts and comment lists are unchanged, and `autofix_mr_status` marks muted threads. Rule types: event type, all bots, user and text (both judged by who started the thread and its first comment). "Merged or closed" cannot be muted, and a muted CI failure does not count toward the attempt cap. Details and requirements: `docs/SPEC-notifications.md`.
+
 Pipelines for older commits are stale and must be ignored. Only the MR's current pipeline counts: one that ran on the head commit, or on the MR's merge ref (merged-results pipelines run on a merge commit, not the head). The pipeline GitLab names as the MR's `head_pipeline` wins when it qualifies, else the newest qualifying one. The CI indicator in the sidebar shows the same pipeline. Jobs with `allow_failure: true` do not make a pipeline failed, so they must not trigger a fix on their own.
 
 **Git rules**
@@ -191,6 +195,7 @@ Events are injected as messages into the session that enabled autofix, using ope
 - If the session is busy, hold the events. Busy includes waiting on a permission prompt or a question. Deliver once the session is idle.
 - Never touch the user's prompt box or draft text. Delivery is a separate message.
 - Merge everything pending into one message, in this order: merge conflict, failed pipeline, comments and threads, notices.
+- An event is claimed before it is delivered; if delivery fails it is given back and tried again.
 - Drop events that went stale while waiting: a failed pipeline of an older commit, a thread a human already resolved, a failure followed by a passing pipeline.
 - If the session was deleted or archived, switch autofix off for it.
 - The message should be marked as automated and look distinct in the UI if opencode allows it (verify, for example a synthetic or ignored-by-default text part).
@@ -210,6 +215,9 @@ The agent talks to GitLab only through tools the plugin registers, so no token e
 | `autofix_enable` | Turn autofix on when the user asks (the same as `/autofix on`): for all merge requests of the session, or for one with `mr`; does nothing for what is already on |
 | `autofix_disable` | Turn autofix off when the user asks (the same as `/autofix off`): for all merge requests of the session, or for one with `mr` (the others keep going) |
 | `autofix_remove_mr` | Stop watching an MR added with `autofix_add_mr` |
+| `autofix_list_filters` | The notification filter rules |
+| `autofix_add_filter` | Mute an event type, bots, a user or a text; the user is told, with the command that undoes it |
+| `autofix_remove_filter` | Remove a rule the agent added; never the user's or a config file's |
 
 **Trust model of `autofix_add_mr`.** The agent runs with the user's GitLab token, and what it reads (review comments, job logs) can be written by anyone who can comment on a merge request it watches, so an address or reference it passes is untrusted. What it may add: by `group/project!N` or a bare number, the session's own project, a fork's upstream and the projects in `watch.allowedProjects`; by web address, **any project of the forge's host** that the user's token can read (decision of the user, who wanted the agent to follow links), unless `watch.agentAddressAnyProject` is `false`, which limits addresses like references. The host and the project path are checked before the forge is asked anything about it, and a merge request on another host is always refused. The consequence of the open default is that a prompt-injected agent could start watching any readable project's merge request and would then receive its events and comments, and could reply, resolve and comment there; the opt-out switch is for setups where that is not acceptable. So that the widening is visible in the session, each time the agent adds a merge request by address from a project that is not the session's own, a fork's upstream or in `watch.allowedProjects`, the user gets a warning notice naming the project (and how to remove it or switch the behaviour off), and the same goes to the log. The user's own `/autofix add` is never limited.
 
@@ -267,6 +275,10 @@ Option 3 must always work, on every supported version, because it is the floor. 
 | `/autofix add <iid\|address>`, `/autofix remove <iid>` | Also watch another MR in this session (the same as the agent tool `autofix_add_mr`), or stop watching it |
 | `/autofix resume` | Reset the attempt counter after "needs you" |
 | `/autofix poll` | Poll now |
+| `/autofix filter`, `/autofix mute user\|event\|bots\|text …`, `/autofix unmute <id>` | List, add and remove notification filters |
+| `/autofix resend reopen\|edit on\|off` | Whether a reopened or edited thread is sent again |
+
+**Filters and the Muted list.** Desktop: an Auto-Fix section in Settings (opened by a gear button in the merge request panel) with the default switch, every filter and recent comment authors, and a Muted view. TUI: "Filters..." in the sidebar menu, with a Muted panel. The Muted list shows each rule with what it recently muted, and unmutes it (`ctrl+d` in the TUI, a button on desktop). Both surfaces read and write the same state through the server plugin.
 
 **CI details and links.** Clicking the CI indicator shows the checks of the MR's pipeline: the failed jobs by name (each opens the job), the counts of the other jobs ("14 in progress, 3 passed, 2 skipped"; one row per non-empty bucket when nothing failed) and a button to the pipeline. Desktop shows a popover, the TUI a panel like the one the dots open. The MR title is a link to the MR, and on desktop a right click anywhere on the MR panel opens the same menu as the dots. When the agent added merge requests (`autofix_add_mr`), the sidebar shows one entry per merge request, the branch's own first.
 
@@ -293,13 +305,15 @@ Zero config is the goal. Everything below is optional, except host aliases where
     }
   },
   "polling": { "fastSeconds": 10, "idleSeconds": 60 },
-  "autofix": { "maxAttempts": 3, "logTailLines": 200 }
+  "autofix": { "maxAttempts": 3, "logTailLines": 200 },
+  "filters": { "events": [], "bots": false, "users": [], "text": [] },
+  "resend": { "onReopen": false, "onEdit": false }
 }
 ```
 
 This shows the intended shape. You may rename keys if you document them in `docs/CONFIG.md`, which must list every key, its default and its meaning.
 
-**State.** Keep it in the XDG state directory under `opencode-autofix/`: one file per watched MR (section 7), the lock files, the per-session toggle choices, and a rotating log. State files never contain tokens. Credentials live where section 6 says.
+**State.** Keep it in the XDG state directory under `opencode-autofix/`: one file per watched MR (section 7), the lock files, the per-session toggle choices, the delivery claims, the notices already shown, the filters made in the app, the last 50 muted events, recent comment authors, and a rotating log. Shared files are changed under a lock. State files never contain tokens. Credentials live where section 6 says.
 
 **Robustness**
 

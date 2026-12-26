@@ -101,14 +101,14 @@ A tool that posts with a normal user’s token looks like a person; the user mut
 
 ### 4.5 Settings panel
 
-- **F11.** Desktop: an Auto-Fix section on the existing settings page with every rule type, both resend switches, recent comment authors (tagged bot or person, mute in one click), and recently muted events. A desktop without `SettingsPage` keeps the commands.
-- **F12.** TUI: a “Filters” entry in the sidebar dots menu that opens a dialog with the same options.
+- **F11.** Desktop: an Auto-Fix section on the existing settings page with every rule type, both resend switches, recent comment authors (tagged bot or person, mute in one click), and a Muted view reached from that section: one list of what is muted, each entry with an unmute button and what it recently muted under it. The merge request panel has a gear button that opens the section. A desktop without `SettingsPage` keeps the commands.
+- **F12.** TUI: a “Filters” entry in the sidebar dots menu that opens a dialog with the same options. Its Muted panel is the same single list; `ctrl+d` unmutes the selected line (choosing a line asks first, for an opencode without dialog key actions).
 - **F13.** Commands, working without any panel: `/autofix filter` (list rules with IDs), `/autofix mute user <name>`, `/autofix mute event <type>`, `/autofix mute bots`, `/autofix mute text <phrase or /pattern/>`, `/autofix unmute <id>`, and `/autofix resend reopen|edit on|off`.
 - **F14.** A newer UI with an older server plugin, or the reverse, must not break the panel; it hides what is not available.
 
 ### 4.6 Seeing what was muted
 
-- **F15.** Keep the last 50 muted events (time, MR, event type, author, matching rule), saved across restarts. `/autofix status` shows the count and the latest 5; the panel shows the list. No badge elsewhere.
+- **F15.** Keep the last 50 muted events (time, MR, event type, author, matching rule), saved across restarts. `/autofix status` shows the count and the latest 5; the Muted panel shows them under the rule that caught them (what a removed rule had caught is not listed there). No badge elsewhere.
 
 ### 4.7 Agent access
 
@@ -155,6 +155,10 @@ A tool that posts with a normal user’s token looks like a person; the user mut
 - [ ] The opencode 2.6.7 matrix job passes on the pull request.
 
 ## 9. Assumptions
+
+Changed by the owner while this was being built: the desktop settings are their own Settings section (not on the General page) with a gear button to it; muted things have their own panel with unmuting there, as one list (F11, F12, F15); porting the desktop UI to opencode 2.6.7’s new plugin format is a separate, backwards-compatible pull request.
+
+### Assumptions as first written
 
 These were not discussed with the user. Follow them, and list any you had to change.
 
