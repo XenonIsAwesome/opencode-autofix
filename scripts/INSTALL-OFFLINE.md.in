@@ -20,7 +20,28 @@ No internet is needed, now or later: the plugin is one JavaScript file with no d
 
 Self-hosted GitLab with a private certificate authority: set `hosts."<host>".caFile` in the plugin config. See docs/CONFIG.md.
 
+## Desktop app 2.6.7 or newer
+This app needs TWO entries: the `package` folder (the plugin itself) and the `opencode-autofix-desktop` folder inside it (the merge request panel and settings). With only the first, commands work but no panel or settings appear.
+
+1. Put the `package` folder somewhere permanent. When updating, replace the whole folder.
+2. In your GLOBAL `~/.config/opencode/opencode.json`, list both absolute paths (keep any other plugins you have):
+   ```json
+   { "plugins": ["/home/you/.config/opencode/autofix-package", "/home/you/.config/opencode/autofix-package/dist/opencode-autofix-desktop"] }
+   ```
+3. If you copied `opencode-autofix.js` into a `plugins` folder earlier, delete that copy, so the plugin does not load twice.
+4. Quit the app completely and open it again.
+5. Click **Enable** when it asks about the "Auto-Fix" plugin. The question can take half a minute to appear.
+6. Open a session, open the side panel (the icon at the top right) and click **Merge request**. The tab does not appear by itself. Settings are under **Settings**, **Auto-Fix**.
+
+If nothing shows up, check which folders were loaded:
+```
+grep -i autofix ~/.local/share/opencode/log/opencode.log | grep "loading plugin" | tail -4
+```
+One of the lines must end its `id=` path with `opencode-autofix-desktop`. The warning about a "legacy Electron .cjs GUI bundle" is expected: older desktops use that file.
+
+Do not add the second entry on a 2.4 desktop.
+
 ## Sidebar section (terminal UI and desktop app)
 - Terminal UI: the `tui` folder above adds the section to the session sidebar.
-- Desktop app (opencode 2.4 or newer): put the `package` folder somewhere permanent and list its absolute path under `plugins` in your GLOBAL `~/.config/opencode/opencode.json`. The desktop app reads GUI plugins only from the global config. This one folder also provides the server plugin, so you do not need the `.opencode/plugins` copy.
-- Desktop app 2.6.7 or newer: list the `package` folder AND `package/dist/opencode-autofix-desktop` (two entries) in the global `plugins`, restart, and click **Enable** for `opencode-autofix-desktop`.
+- Desktop app 2.6.7 or newer: follow "Desktop app 2.6.7 or newer" above; one `plugins` entry is not enough there.
+- Desktop app 2.4: put the `package` folder somewhere permanent and list its absolute path under `plugins` in your GLOBAL `~/.config/opencode/opencode.json`. The desktop app reads GUI plugins only from the global config. This one folder also provides the server plugin, so you do not need the `.opencode/plugins` copy.
