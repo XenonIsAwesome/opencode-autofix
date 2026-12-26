@@ -77,7 +77,7 @@ export function startWorld() {
     rmSync(root, { recursive: true, force: true });
   };
   return {
-    root, gitlab, messages, project, load, session, broadcast, settle, stop,
+    root, url: server.url, gitlab, messages, project, load, session, broadcast, settle, stop,
     /** The session is gone from opencode (deleted while it was not running). */
     forgetSession: (id: string) => { sessions.delete(id); },
     /** Restarts opencode: every instance is unloaded; the state on disk stays. */

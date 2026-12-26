@@ -225,7 +225,8 @@ export default {
         const n = findNotice(d);
         if (!n) return;
         log("notice " + n.text.slice(0, 60));
-        const key = n.id ?? n.text;
+        // The inbox id is the same across the events of one notice and new for each notice, so a repeated text shows again.
+        const key = d?.data?.inboxID ?? n.id ?? d?.id ?? n.text;
         if (seen.has(key)) return;
         seen.add(key);
         if (seen.size > 500) seen.clear();

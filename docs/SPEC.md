@@ -174,15 +174,14 @@ Add about 10% jitter. Never poll faster than every 5 s, whatever the config says
 
 **Sharing and locking**
 
-- One poller per MR, shared by all sessions in the same opencode process.
-- Only one MR watcher may be active per MR across opencode processes. For example, the TUI and desktop may both be open. Use a lock file with a heartbeat in the state directory. The other process shows "watched by another opencode instance".
-- If a second session in the same process enables the same MR, the newer session takes over and the older one is told.
+- One merge request is watched by one session, in one opencode process: the one where autofix was most recently switched on for it. A claim file in the state directory names it, and a lock file with a heartbeat keeps a second process out; that one shows "watched by another opencode instance". Restoring after a restart never takes a merge request over.
+- A merge request is identified by the host, the project it belongs to and its number.
 - Stop polling when no session has autofix on, and when the MR is merged or closed.
 
 **State and catch-up**
 
-- Persist per MR: last seen head commit, handled pipeline IDs and statuses, handled note IDs with their `updated_at`, thread resolved states, MR state, and the failure counters from section 3.
-- Each event gets a stable ID, for example `pipeline:<id>:<status>`, `note:<id>:<updated_at>`, `conflict:<head_sha>`, `mr-state:<state>`. Delivery is at-least-once. Mark an event handled once it was delivered into the session, not when the agent finishes.
+- Persist per MR: last seen head commit, handled event IDs, per thread the highest handled note ID and a hash of each handled note's text, thread resolved states, MR state, the failure counters from section 3, and the passed-pipeline and approval events that are waiting for the session.
+- Each event gets a stable ID, for example `pipeline:<id>:<status>`, `conflict:<head_sha>`, `mr-state:<state>`. A thread is judged by its note IDs, not by time (`docs/SPEC-notifications.md` D4). An event is claimed before it is delivered and given back if delivery fails: it reaches the agent at most once, and a crash between the claim and the delivery loses it.
 - When autofix is first switched on, treat the current state as events: a failed head pipeline, unresolved threads from others, and a conflict all count.
 - After a restart or a long pause, compare current state with the stored state and deliver whatever is new and unhandled, coalesced into one message. Never replay events that were already handled.
 

@@ -275,3 +275,47 @@ describe("D1: waiting through a restart", () => {
     expect(w.delivered()).toHaveLength(1); expect(w.delivered()[0]!.text).toContain("approved");
   });
 });
+
+describe("D2: a fork branch whose merge request is upstream", () => {
+  test("the branch's session and one that adds it upstream: the older one stops getting events", async () => {
+    w.gitlab.fork = true;
+    const a = w.project("a"), b = w.project("b");
+    execFileSync("git", ["checkout", "-q", "-b", "other"], { cwd: b });
+    const ia = await w.load(a), ib = await w.load(b); w.session("s1", a); w.session("s2", b);
+    await ia.command("s1", "on"); await w.settle();
+    await ib.command("s2", "add g/up!7"); await ib.command("s2", "on"); await w.settle();
+    failing(); bump();
+    await ia.command("s1", "poll"); await ib.command("s2", "poll"); await w.settle(300);
+    expect(w.delivered().map((m) => m.sessionID)).not.toContain("s1"); // s2 switched it on last (its added merge request polls on its own timer)
+  });
+  test("what was handled under the old key is not sent again", async () => {
+    w.gitlab.fork = true; failing();
+    const host = new URL(w.url).host;
+    w.write(`mr-${safeKey(`${host}/g/p!7`)}.json`, { handled: ["pipeline:5:failed"], failures: { count: 1 }, hadFailure: true });
+    const a = w.project("a"); const ia = await w.load(a); w.session("s1", a);
+    await ia.command("s1", "on"); await ia.command("s1", "poll"); await w.settle();
+    expect(w.delivered()).toHaveLength(0);
+  });
+});
+describe("D1: separate processes", () => {
+  test("two processes over one state directory claim each event once", async () => {
+    const dir = join(w.root, "claims");
+    const run = async () => {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "../harness/claim-process.ts"), dir, "300"], { stdout: "pipe", stderr: "inherit" });
+      const out = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      return JSON.parse(out) as string[];
+    };
+    const [one, two] = await Promise.all([run(), run()]);
+    expect([...one!, ...two!].sort()).toEqual(Array.from({ length: 300 }, (_, i) => `e${i}`).sort());
+  });
+});
+
+describe("D2: the user's add takes over", () => {
+  test("a merge request added in one session moves to the session of the same directory where the user adds it", async () => {
+    const a = w.project("a"); const ia = await w.load(a); w.session("s1", a); w.session("s2", a);
+    await ia.command("s1", "on"); await ia.command("s1", "add 9"); await w.settle();
+    await ia.command("s2", "add 9"); await w.settle();
+    expect(w.messages.filter((m) => m.sessionID === "s2").map((m) => m.text).join("\n")).not.toContain("watched by another session");
+  });
+});

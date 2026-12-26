@@ -311,7 +311,7 @@ export class Controller {
     if (s.branchKey) this.d.persist.setToggle(id, s.branchKey, true);
     if (s.mrKey && !opt.restore) {
       // A newer session takes over an MR that another session is watching, here or in another instance.
-      for (const o of this.s.values()) if (o !== s && o.enabled && o.mrKey === s.mrKey) { this.stop(o); o.enabled = false; o.status = "off"; }
+      this.takeOver(s);
       if (this.watch(s, true) && s.status === "other-instance") { s.status = s.counter.needsYou ? "needs-you" : "watching"; s.detail = undefined; }
     }
     void this.retryUnrestored(s).then(() => this.emit(s)).catch((e) => this.d.host.log("error", `restoring saved merge requests failed: ${e}`)); // a saved MR that was missing at restart; in the background, like the added MRs below
@@ -330,11 +330,18 @@ export class Controller {
     s.enabled = false; s.status = "off"; s.detail = "another session watches this merge request (/autofix on moves it here)";
     return true;
   }
+  /** Switched on here: every other session of this instance stops the unit that watches the same merge request, and only that one. */
+  private takeOver(winner: Sess) {
+    for (const o of this.s.values()) {
+      if (o === this.root(winner)) continue;
+      for (const u of this.units(o)) if (u.enabled && u.mrKey === winner.mrKey) { this.stopOne(u); u.enabled = false; u.status = "off"; this.emit(o); this.ensureView(u); }
+    }
+  }
   /** Start one added merge request (the session-level enable does it for each in parallel). `take`: the user or agent switched it on. */
   private async startUnit(x: Sess, take = false) {
     const root = this.root(x);
     x.enabled = true; x.followsSession = false; x.abort = new AbortController();
-    try { await this.detect(x); if (take && x.enabled && this.watch(x, true) && x.status === "other-instance") x.status = "watching"; } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
+    try { await this.detect(x); if (take && x.enabled) { this.takeOver(x); if (this.watch(x, true) && x.status === "other-instance") x.status = "watching"; } } catch (e) { this.d.host.log("error", `starting MR !${x.pinned} failed: ${e}`); x.errors++; }
     if (this.gone(x)) return;
     if (this.d.autoStart) this.schedule(x, 0); // a failed start is retried by the poll
     this.saveStates(root); this.emit(root);
@@ -531,8 +538,9 @@ export class Controller {
   }
   private async addUnitReserved(root: Sess, res: Extract<Resolved, { ok: true }>, repo: RepoRef, number: number, restoring: boolean, by: "user" | "agent", on?: boolean): Promise<Sess> {
     const key = samePath(repo.path, res.repo.path) ? res.mrKey(number) : `${repo.host}/${repo.path}!${number}`;
-    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number))) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
-    for (const o of this.s.values()) if (o !== root && o.enabled && this.units(o).some((u) => u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
+    if (this.units(root).some((u) => u.mrKey === key || this.is(u, repo.path, number)) || (samePath(repo.path, res.repo.path) && root.cr?.number === number)) throw new PermanentError(`MR ${this.label(root, repo.path, number)} is already watched in this session`);
+    // The user's add takes the merge request over (below); the agent's, and a restore, leave it where it is.
+    if (by !== "user" || restoring) for (const o of this.s.values()) if (o !== root && this.units(o).some((u) => u.enabled && u.mrKey === key)) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
     let cr: ChangeRequest;
     try { cr = await res.provider.getChangeRequest(repo, number); }
     catch (e) { if (e instanceof HttpError && e.status === 404) throw new PermanentError(`merge request !${number} not found in ${repo.path}`); throw new Error(`could not read merge request !${number}: ${(e as any)?.message ?? e}`, { cause: e }); }
@@ -546,6 +554,7 @@ export class Controller {
     // Added by the user: it is switched on here. The agent does not take a merge request from another session.
     if (!restoring && u.enabled) {
       if (by === "agent" && this.claimedElsewhere(u) !== undefined) throw new Error(`MR ${this.label(root, repo.path, number)} is watched by another session`);
+      if (by === "user") this.takeOver(u);
       if (this.watch(u, by === "user") && (u.status as Status) === "other-instance") u.status = "watching";
     }
     root.extras.push(u);
@@ -566,7 +575,11 @@ export class Controller {
     try {
       const cr = s.pinned ? await res.provider.getChangeRequest(s.pinnedRepo ?? res.repo, s.pinned) : await res.provider.findChangeRequest(res.repo, res.branch);
       if (!cr) { s.cr = undefined; s.status = s.enabled ? "no-mr" : "off"; s.detail = "no MR for this branch"; return; }
-      const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
+      // Keyed by the project the merge request belongs to (a fork's branch may have it upstream), as an added one is: one merge request, one claim.
+      const upstream = !samePath((s.pinned ? (s.pinnedRepo ?? res.repo) : cr.repo).path, res.repo.path);
+      const project = s.pinned ? (s.pinnedRepo ?? res.repo) : cr.repo;
+      const key = upstream ? `${project.host}/${project.path}!${cr.number}` : res.mrKey(cr.number);
+      if (upstream && !s.pinned && s.mrKey !== key) this.carryOver(res.mrKey(cr.number), key);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
       if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); for (const e of st.waiting ?? []) s.queue.push(e); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
@@ -577,6 +590,13 @@ export class Controller {
       s.status = !s.enabled ? "off" : s.counter.needsYou ? "needs-you" : s.working ? "working" : "watching";
       s.detail = undefined;
     } catch (e) { this.fail(s, e); }
+  }
+
+  /** A fork branch's upstream merge request used to be saved under the fork's path: what was handled there stays handled. */
+  private carryOver(from: string, to: string) {
+    const old = this.d.persist.getMr(from);
+    if (!old.handled.length && !old.threads) return;
+    this.updateMr(to, (st) => { if (!st.handled.length && !st.threads) Object.assign(st, old); });
   }
 
   /** An open merge request: a later merge or close is a new one to report. */

@@ -377,6 +377,17 @@ describe("restart and branch behavior (spec sections 5 and 7)", () => {
       p.postComment = async (_r: any, n: number, b: string) => { w.calls.push(`comment:${n}:${b}`); };
       return { w, ...make(w, over) };
     }
+    test("a session that takes over the branch's MR leaves the other session's added one polling", async () => {
+      const { c } = two({ autoStart: true });
+      c.attach("s1", "/x"); c.attach("s2", "/x"); await c.enable("s1"); await c.track("s1", "99");
+      const added = (c as any).s.get("s1").extras[0];
+      await new Promise((r) => setTimeout(r, 20));
+      await c.enable("s2"); await new Promise((r) => setTimeout(r, 20));
+      expect(added.enabled).toBe(true);
+      expect(added.timer !== undefined || added.polling).toBe(true);
+      expect(added.abort.signal.aborted).toBe(false);
+      c.detach("s1"); c.detach("s2");
+    });
     test("an added MR is shown next to the branch's, and its failure reaches the agent with the tool hint", async () => {
       const { w, c, delivered } = two();
       c.attach("s1", "/x"); await c.enable("s1");

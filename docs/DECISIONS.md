@@ -76,6 +76,8 @@ Also: the handled list was read and written without a lock, the conflict counter
 
 **Desktop settings tests.** The model behind the desktop Auto-Fix settings and Muted view (`src/ui/model.ts`) and the server calls they make have unit tests; the Solid views in `src/gui.tsx` have none and were checked by hand on desktop 2.4.4.
 
+**Fork merge requests.** A fork branch's merge request that lives upstream is now keyed by the upstream project, the same key as when it is added by address, so only one session watches it. State saved under the old key (the fork's path) is carried over, so nothing is resent.
+
 ## D16 — Desktop UI for opencode 2.6.7 (2026-12-26)
 **Two packages, not one export.** By name, 2.4.x takes only a `.js`/`.cjs` from `./gui-experimental` and 2.6.7 only a `plugin.toml`, both resolve that one path the same way, so one package cannot serve both (read from both loaders). The old export is unchanged; the native UI is `dist/opencode-autofix-desktop/`, which is also its own package, `opencode-autofix-desktop` (owner request), with only a `./gui-experimental` export. 2.6.7 users list both; the folder inside the main package serves folder installs. Code is in `src/native/`, shares `src/ui/model.ts`, and keeps every setting in the server plugin through the RPC. Its only capability is `server-rpc`.
 
