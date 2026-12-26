@@ -1,0 +1,22 @@
+# The desktop UI for opencode 2.6.7+ (the native app). scripts/build-native.ts copies this next to init.js and stamps the version.
+id = "opencode-autofix-desktop"
+name = "Auto-Fix"
+version = "0.0.0"
+contract = "1.22"
+description = "The GitLab merge request of the session's branch, with Auto-Fix settings and notification filters."
+license = "MIT"
+entry = "init.js"
+# The one privileged thing it does: talk to the opencode-autofix server plugin.
+capabilities = ["server-rpc"]
+
+[[settings_search]]
+id = "autofix-default"
+page = "autofix"
+title = "Auto-Fix on by default"
+keywords = "autofix merge request gitlab ci default automatic"
+
+[[settings_search]]
+id = "autofix-mute-bots"
+page = "autofix"
+title = "Mute all bots"
+keywords = "autofix notification filter mute user text comment pipeline"

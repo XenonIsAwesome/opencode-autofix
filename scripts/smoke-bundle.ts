@@ -18,4 +18,10 @@ for (const [name, target] of Object.entries<string>(pkg.exports ?? {})) {
   if (!existsSync(target) || statSync(target).size === 0) fail(`package export ${name} -> ${target} is missing or empty`);
 }
 for (const f of pkg.files ?? []) if (f.startsWith("dist/") && !existsSync(f)) fail(`package.json files lists ${f}, which was not built`);
-console.log("smoke: server, tui and gui bundles load; package exports resolve");
+// The desktop UI of opencode 2.6.7+: a plugin folder whose init.js may require only what that app provides.
+const native = "dist/opencode-autofix-desktop";
+const manifest = readFileSync(`${native}/plugin.toml`, "utf8");
+if (!manifest.includes('id = "opencode-autofix-desktop"') || manifest.includes('version = "0.0.0"\n')) fail(`${native}/plugin.toml has the wrong id or an unstamped version`);
+const bad = [...readFileSync(`${native}/init.js`, "utf8").matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1]!).filter((m) => !m.startsWith("@opencode/"));
+if (bad.length) fail(`${native}/init.js requires ${bad.join(", ")}`);
+console.log("smoke: server, tui and gui bundles load; native desktop folder is complete; package exports resolve");

@@ -6,8 +6,8 @@
   "license": "MIT",
   "scripts": {
     "test": "bun test test/unit",
-    "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.native.json",
+    "build": "bun build src/index.ts --target=bun --outfile dist/opencode-autofix.js && bun scripts/build-tui.ts && vite build && bun scripts/build-native.ts",
     "lint": "biome lint . --diagnostic-level=error",
     "smoke": "bun scripts/smoke-bundle.ts",
     "traceability": "bun scripts/check-traceability.ts"
@@ -18,6 +18,7 @@
     "@opentui/core": "^0.9.9",
     "@opentui/solid": "^0.9.9",
     "@types/bun": "^1.4.5",
+    "opencode-plugin-contract": "npm:@opencode/plugin@2.6.7",
     "solid-js": "^1.9.17",
     "typescript": "^5.6.0",
     "vite": "^7.3.7",
@@ -40,7 +41,8 @@
     "README.md",
     "LICENSE",
     "docs",
-    "dist/gui-experimental.cjs"
+    "dist/gui-experimental.cjs",
+    "dist/opencode-autofix-desktop"
   ],
   "peerDependencies": {
     "@opencode/cli": ">=2.0.0",

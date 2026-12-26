@@ -23,3 +23,4 @@ Self-hosted GitLab with a private certificate authority: set `hosts."<host>".caF
 ## Sidebar section (terminal UI and desktop app)
 - Terminal UI: the `tui` folder above adds the section to the session sidebar.
 - Desktop app (opencode 2.4 or newer): put the `package` folder somewhere permanent and list its absolute path under `plugins` in your GLOBAL `~/.config/opencode/opencode.json`. The desktop app reads GUI plugins only from the global config. This one folder also provides the server plugin, so you do not need the `.opencode/plugins` copy.
+- Desktop app 2.6.7 or newer: list the `package` folder AND `package/dist/opencode-autofix-desktop` (two entries) in the global `plugins`, restart, and click **Enable** for `opencode-autofix-desktop`.

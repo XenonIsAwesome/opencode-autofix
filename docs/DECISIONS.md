@@ -71,3 +71,11 @@ Also: the handled list was read and written without a lock, the conflict counter
 **Owner decisions made while building.** The desktop settings are their own "Auto-Fix" section with a gear button in the panel (replacing the row on the General page of D14); muted things have their own panel, as one list, with unmuting there; settings are shared by desktop and TUI (they are stored by the server plugin); porting the desktop UI to opencode 2.6.7's native plugin format is a separate pull request and must stay backwards compatible.
 
 **Not changed.** As before this work, if the forge cannot be reached or the login has expired at the moment a session is restored, autofix stays off for it until a command.
+
+## D16 — Desktop UI for opencode 2.6.7 (2026-12-26)
+**Two folders, not one export.** 2.4.x accepts only `.js`/`.cjs` for `./gui-experimental` and 2.6.7 only a `plugin.toml`; both resolve the export the same way, so one package entry cannot serve both (read from the loader source). The old export is unchanged and 2.6.7 users add `dist/opencode-autofix-desktop` as a second plugin (owner decision). Code is in `src/native/`, shares `src/ui/model.ts`, and keeps every setting in the server plugin through the RPC. Its only capability is `server-rpc`.
+
+**What the native plugin API cannot do** (contract 1.22):
+- Draw into the review window: no DOM, so no comment cards, avatars, folding or gutter markers there. Comments are listed in the panel; the only thing that can be put on a line is a draft comment, which the app also attaches to the prompt. Hence an explicit **Add to prompt** button instead of adding all comments when the count is clicked. Its file button opens the file, not the review window.
+- A pinned tab that is there before the user opens it: the panel is offered in the side panel's launcher.
+- A hover popover for CI: the status opens a menu.

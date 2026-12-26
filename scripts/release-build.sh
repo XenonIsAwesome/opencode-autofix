@@ -25,10 +25,11 @@ cp dist/opencode-autofix.js "$S/opencode-autofix.js"
 cp dist/opencode-autofix-tui.js "$S/tui/tui.js"
 mkdir -p "$S/package/dist"
 cp dist/opencode-autofix.js dist/opencode-autofix-tui.js dist/gui-experimental.cjs "$S/package/dist/"
+cp -r dist/opencode-autofix-desktop "$S/package/dist/"
 cp package.json "$S/package/package.json"
 cp LICENSE "$S/"
 sed "s/@VERSION@/$VERSION/g" scripts/INSTALL-OFFLINE.md.in > "$S/INSTALL-OFFLINE.md"
-( cd "$S" && sha256sum opencode-autofix.js tui/tui.js package/dist/* > SHA256SUMS )
+( cd "$S" && find opencode-autofix.js tui/tui.js package/dist -type f | sort | xargs sha256sum > SHA256SUMS )
 ( cd "$OUT/stage" && zip -qr "../opencode-autofix-$VERSION-offline.zip" "opencode-autofix-$VERSION-offline" )
 rm -rf "$OUT/stage"
 ( cd "$OUT" && sha256sum ./*.tgz ./*.bundle.js ./*.zip | sed 's# \./# #' > SHA256SUMS )
