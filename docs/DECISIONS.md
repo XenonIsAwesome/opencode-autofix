@@ -71,3 +71,7 @@ Also: the handled list was read and written without a lock, the conflict counter
 **Owner decisions made while building.** The desktop settings are their own "Auto-Fix" section with a gear button in the panel (replacing the row on the General page of D14); muted things have their own panel, as one list, with unmuting there; settings are shared by desktop and TUI (they are stored by the server plugin); porting the desktop UI to opencode 2.6.7's native plugin format is a separate pull request and must stay backwards compatible.
 
 **Not changed.** As before this work, if the forge cannot be reached or the login has expired at the moment a session is restored, autofix stays off for it until a command.
+
+**Waiting events and restarts.** Most events are detected again from the forge after a restart. A passed pipeline and an approval notice are only a change since the last poll, so these two are saved in the merge request's state while they wait for the session, and removed when claimed.
+
+**Desktop settings tests.** The model behind the desktop Auto-Fix settings and Muted view (`src/ui/model.ts`) and the server calls they make have unit tests; the Solid views in `src/gui.tsx` have none and were checked by hand on desktop 2.4.4.

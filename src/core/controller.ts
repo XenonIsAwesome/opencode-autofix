@@ -33,7 +33,12 @@ export interface PersistedMr {
   threads?: Record<string, ThreadRecord>;
   /** counts the times a conflict cleared, so one that comes back is a new event */
   conflictEpoch?: number; sawConflict?: boolean;
+  /** events that wait for the session and could not be detected again after a restart (they are a change since the last poll) */
+  waiting?: AutofixEvent[];
 }
+/** A passed pipeline and an approval notice are seen only as a change from the last poll, so they are saved while they wait. Anything else is found again. */
+const onlyOnce = (e: AutofixEvent) => e.kind === "pipeline-passed" || e.id.startsWith("approval:");
+
 /** Which session watches a merge request: the one where autofix was most recently switched on for it. */
 export interface Claim { session: string; /** set for the branch's own merge request (the toggle that claim stands for) */ branchKey?: string; path: string; number: number }
 export interface MutedEvent { at: number; mr: string; type: EventType; author?: string; rule: string; ruleId: string }
@@ -564,7 +569,7 @@ export class Controller {
       const key = s.pinnedRepo && !samePath(s.pinnedRepo.path, res.repo.path) ? `${s.pinnedRepo.host}/${s.pinnedRepo.path}!${cr.number}` : res.mrKey(cr.number);
       const first = s.mrKey !== key;
       s.cr = cr; s.mrKey = key;
-      if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
+      if (first) { const st = this.d.persist.getMr(s.mrKey); s.queue = new EventQueue(st.handled); for (const e of st.waiting ?? []) s.queue.push(e); s.counter = new AttemptCounter(this.d.maxAttempts); s.counter.restore(st.failures.fingerprint, st.failures.count); s.lastGate = undefined; }
       if (cr.state === "open") this.reopened(s.mrKey);
       // Autofix cannot be on for a merged or closed merge request (switching on, restoring and the default all come through here); one that ends while watched is switched off by its event instead.
       if (cr.state !== "open" && s.enabled) { s.enabled = false; s.status = "off"; s.detail = `the merge request was ${cr.state}`; return; }
@@ -641,7 +646,8 @@ export class Controller {
         });
         const events = buildEvents({ cr, headPipeline: head, failedJobs, threads }, new Set([...st.handled, ...s.queue.handledIds()]), { headPipelineStatus: st.pipeline, approved: st.approved, hadFailure: st.hadFailure, conflictEpoch: st.conflictEpoch, threads: st.threads, resend });
         for (const e of await this.mute(s, events)) if (s.queue.push(e)) s.lastEventAt = this.d.now!();
-        this.updateMr(s.mrKey, (st) => { if (cr.approved !== undefined) st.approved = cr.approved; if (head) st.pipeline = { id: head.id, status: head.status }; st.headSha = cr.headSha; st.mrState = cr.state; st.resolvedThreads = threads.filter((t) => t.resolvable && t.resolved).map((t) => t.id).slice(-200); });
+        const waiting = s.queue.waiting().filter(onlyOnce);
+        this.updateMr(s.mrKey, (st) => { if (waiting.length) st.waiting = [...(st.waiting ?? []).filter((w) => !waiting.some((e) => e.id === w.id)), ...waiting].slice(-20); if (cr.approved !== undefined) st.approved = cr.approved; if (head) st.pipeline = { id: head.id, status: head.status }; st.headSha = cr.headSha; st.mrState = cr.state; st.resolvedThreads = threads.filter((t) => t.resolvable && t.resolved).map((t) => t.id).slice(-200); });
       }
       s.lastGate = gate; // only after the whole read worked: a failed one is tried again
       if (!s.working && s.status !== "needs-you") s.status = "watching";
@@ -792,6 +798,7 @@ export class Controller {
         else st.handled.push(e.id);
         claimed.push(e);
       }
+      if (st.waiting) st.waiting = st.waiting.filter((w) => !events.some((e) => e.id === w.id));
     });
     return {
       events: claimed,
@@ -799,6 +806,7 @@ export class Controller {
         for (const e of which) {
           if (e.kind === "thread" && before.has(e.threadId)) st.threads = { ...st.threads, [e.threadId]: before.get(e.threadId)! };
           else st.handled = st.handled.filter((h) => h !== e.id);
+          if (onlyOnce(e)) st.waiting = [...(st.waiting ?? []), e];
         }
       }),
     };
@@ -840,7 +848,7 @@ export class Controller {
     const done = batch.find((e) => e.kind === "notice" && e.id.startsWith("mr-state:"));
     if (done && s.owner) { s.working = false; this.dropEnded(s, (done as any).text); return; }
     // The branch's own MR ended: only it is switched off; the added merge requests that are still open keep being watched.
-    if (done) { s.working = false; this.persistMr(s); this.notice(s.id, `ended:${s.mrKey}`, "info", (done as any).text); this.disable(s.id, undefined, { extras: false }); return; }
+    if (done) { s.working = false; this.persistMr(s); this.updateMr(s.mrKey!, (st) => { delete st.waiting; }); this.notice(s.id, `ended:${s.mrKey}`, "info", (done as any).text); this.disable(s.id, undefined, { extras: false }); return; }
     const claim = this.claimEvents(s, batch);
     if (!claim.events.length) { s.working = false; return; } // another watcher sent them
     const rounds = { fingerprint: s.counter.fingerprint, count: s.counter.rounds };
