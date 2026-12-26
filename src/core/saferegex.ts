@@ -109,7 +109,10 @@ function compile(tree: Node): State[] {
       for (const e of ends) e.next = states.length;
       return;
     }
-    for (let k = 0; k < n.min; k++) emit(n.node);
+    // A node that adds no states (an empty group) matches the same however often it repeats. Looping on it would never reach MAX_STATES,
+    // so nested counts such as (((){1000}){1000}){1000} would hang the compiler.
+    const before = states.length;
+    for (let k = 0; k < n.min; k++) { emit(n.node); if (states.length === before) break; }
     if (n.max === Infinity) {
       const top = states.length; const split = add({ t: "split", next: top + 1, other: 0 });
       emit(n.node); add({ t: "jump", next: top }); split.other = states.length;
