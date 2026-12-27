@@ -107,6 +107,7 @@ describe("workflows", () => {
     expect(t).not.toMatch(/^\s*- name: Require the tagged commit to be on main/m);
     expect(t).toContain("sha256sum -c SHA256SUMS");
     expect(t).toContain('"opencode-autofix-$VERSION.tgz"');
+    expect(t).toContain('"opencode-autofix-desktop-$VERSION.tgz"');
     expect(t).toContain("gh release upload");
     expect(t).toContain("--clobber");
     expect(t).toContain('gh release edit "$TAG" --prerelease="$PRERELEASE"');

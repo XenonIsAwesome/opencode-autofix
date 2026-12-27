@@ -73,7 +73,7 @@
     "2.6.7": {
       "e2e": "autofix 6/6, resilience 2/2, install 3/3 (no outside network), notifications 4/4 with three projects (2026-12-26)",
       "tui": "notifications 2/2 with two projects (automated, tmux); Filters and Muted panels by screenshot",
-      "desktop": "new native app: chat command and delivery seen; plugin UI (panel, settings) does NOT load"
+      "desktop": "new native app: chat command and delivery seen; panel, gear button, comments, add, Auto-Fix settings and Muted view verified by screenshot with the extra `opencode-autofix-desktop` folder (2026-12-26)"
     }
   },
   "notRun": [

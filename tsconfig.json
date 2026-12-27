@@ -12,6 +12,7 @@
   "jsx": "preserve",
   "jsxImportSource": "@opentui/solid"
  },
+ "exclude": ["src/native"],
  "include": [
   "src",
   "test"

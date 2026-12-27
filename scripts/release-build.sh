@@ -12,6 +12,8 @@ bun run build
 grep -q "VERSION = \"$VERSION\"" dist/opencode-autofix.js || { echo "built bundle does not carry version $VERSION" >&2; exit 1; }
 # npm package
 npm pack --pack-destination "$OUT" >/dev/null
+# the desktop UI of opencode 2.6.7+, published as its own package (scripts/build-native.ts)
+npm pack ./dist/opencode-autofix-desktop --pack-destination "$OUT" >/dev/null
 # single-file bundle (zero runtime dependencies: assert no bare imports remain)
 cp dist/opencode-autofix.js "$OUT/opencode-autofix-$VERSION.bundle.js"
 node -e '
@@ -25,10 +27,11 @@ cp dist/opencode-autofix.js "$S/opencode-autofix.js"
 cp dist/opencode-autofix-tui.js "$S/tui/tui.js"
 mkdir -p "$S/package/dist"
 cp dist/opencode-autofix.js dist/opencode-autofix-tui.js dist/gui-experimental.cjs "$S/package/dist/"
+cp -r dist/opencode-autofix-desktop "$S/package/dist/"
 cp package.json "$S/package/package.json"
 cp LICENSE "$S/"
 sed "s/@VERSION@/$VERSION/g" scripts/INSTALL-OFFLINE.md.in > "$S/INSTALL-OFFLINE.md"
-( cd "$S" && sha256sum opencode-autofix.js tui/tui.js package/dist/* > SHA256SUMS )
+( cd "$S" && find opencode-autofix.js tui/tui.js package/dist -type f | sort | xargs sha256sum > SHA256SUMS )
 ( cd "$OUT/stage" && zip -qr "../opencode-autofix-$VERSION-offline.zip" "opencode-autofix-$VERSION-offline" )
 rm -rf "$OUT/stage"
 ( cd "$OUT" && sha256sum ./*.tgz ./*.bundle.js ./*.zip | sed 's# \./# #' > SHA256SUMS )

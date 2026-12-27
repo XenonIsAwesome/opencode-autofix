@@ -9,7 +9,7 @@ An [opencode](https://opencode.ai) plugin that watches the GitLab merge request 
 ## Quick start
 
 1. **Install** (pick one):
-   - Online: `opencode plugin add opencode-autofix` (not verified until the package is published to npm; see docs/DECISIONS.md D3), or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
+   - Online: `opencode plugin add opencode-autofix` (not verified against public npm until the package is published there; see docs/DECISIONS.md D3; desktop 2.6.7 also needs `opencode-autofix-desktop`, [below](#desktop-267)), or download `opencode-autofix-<version>.bundle.js` from the releases page and copy it to `.opencode/plugins/opencode-autofix.js` in your project (or `~/.config/opencode/plugins/` for all projects).
    - Offline: see `INSTALL-OFFLINE.md` inside `opencode-autofix-<version>-offline.zip`.
 2. **Log in** (once per GitLab host): `opencode-autofix login gitlab.example.com` and paste a personal access token with scope `api`, or use `glab auth login`, or OAuth. Details: [docs/AUTH.md](docs/AUTH.md).
 3. **Toggle**: in an opencode session on a branch that has an open merge request, run `/autofix on`. `/autofix status` shows what it sees, `/autofix off` stops it.
@@ -19,13 +19,32 @@ Optional terminal-UI companion (shows notices as toasts): add the `tui` folder f
 ## Sidebar section
 A "Merge request" section shows the MR of the current branch: state icon (open green, merged purple, closed red), title, `+additions -deletions`, `#iid`, a CI circle (gray hollow = unknown, blue breathing = running, yellow = stuck, red breathing = running with a failed required job, red = failed, green = passed) and a `...` menu with **Open on GitLab**, **Copy Link** and an **Auto-Fix** checkbox.
 - Terminal UI: automatic in the session sidebar (`docs/img/sidebar-tui.png`).
-- Desktop app (opencode 2.4+): a pinned side-panel tab. List the package in the **global** `opencode.json` `plugins`; see docs/DECISIONS.md D6.
+- Desktop app (opencode 2.6.7+): see [Desktop 2.6.7](#desktop-267) below.
+- Desktop app (opencode 2.4): a pinned side-panel tab. List the package in the **global** `opencode.json` `plugins`; see docs/DECISIONS.md D6.
   - Where it is: open a session, then the side panel (the panel icon at the top right of the session header, next to the task counter). The "Merge request" tab is pinned there. It only shows inside a session, and only when the project's branch has an open merge request.
   - **The single-file install has no desktop panel.** Copying `opencode-autofix-<version>.bundle.js` into `plugins/` loads only the server half (commands, notices, the agent loop), which is why `autofix:` messages appear but there is no "Merge request" tab. For the panel, load the whole package from a folder: `npm run build` in a checkout (or unpack the `package/` folder from the offline zip, or the release `.tgz`), then add that folder's absolute path to the global `plugins` list, and **remove** the single-file copy (loading both makes the second one fail as a duplicate):
     ```json
     { "plugins": ["/absolute/path/to/opencode-autofix"] }
     ```
   - If you see no tab: the package must be in the **global** `~/.config/opencode/opencode.json` `plugins` (the desktop ignores project-only plugins for GUI panels), desktop must be 2.4 or newer, and the app must be restarted after editing the config.
+
+### Desktop 2.6.7
+
+This app is native and has its own plugin format, so its UI is a second package, `opencode-autofix-desktop`. List both in the **global** `~/.config/opencode/opencode.json`, at the same version:
+
+```json
+{ "plugins": ["opencode-autofix", "opencode-autofix-desktop"] }
+```
+
+(Both names work once the two packages are published to npm; see docs/DECISIONS.md D16.) Without npm, list the package folder and the desktop folder inside it by absolute path:
+
+```json
+{ "plugins": ["/absolute/path/to/opencode-autofix", "/absolute/path/to/opencode-autofix/dist/opencode-autofix-desktop"] }
+```
+
+Then quit and reopen the app, and click **Enable** when it asks about "Auto-Fix" (it asks for one thing: calling this plugin on the server; the question can take half a minute). In a session, open the side panel and choose **Merge request**; settings are under **Settings → Auto-Fix**. The log still calls the main package's `.cjs` bundle legacy: older desktops use it.
+
+Desktop 2.4.x needs only `opencode-autofix`. If the second name is listed there too (a config shared between machines), 2.4.4 logs "Plugin entrypoint not found" for it and the panel still works.
 
 ## Commands
 
@@ -43,8 +62,6 @@ Mute what you do not want the agent to be woken for: an event type, all bots, on
 - Anywhere: `/autofix mute user renovate-bot`, `/autofix mute event ci-passed`, `/autofix mute bots`, `/autofix mute text coverage report`, `/autofix filter`, `/autofix unmute <id>`.
 
 A comment thread is sent to the agent once, and again only for a new reply. `/autofix resend reopen|edit on` sends it again when it is reopened or edited. Config keys are in [Configuration](docs/CONFIG.md).
-
-The desktop app of opencode 2.6.7 does not load this plugin's desktop UI (commands and delivery work); see [Compatibility](docs/COMPATIBILITY.md).
 
 ## What the agent can do
 

@@ -9,7 +9,7 @@ import { startMock } from "./mock-llm";
 
 /** The package as a user gets it: the release tarball unpacked. */
 export function unpackRelease(): string {
-  const tgz = existsSync("release") ? readdirSync("release").find((n) => n.endsWith(".tgz")) : undefined;
+  const tgz = existsSync("release") ? readdirSync("release").find((n) => n.endsWith(".tgz") && !n.startsWith("opencode-autofix-desktop-")) : undefined;
   if (!tgz) throw new Error("run scripts/release-build.sh first (no *.tgz in release/)");
   const d = mkdtempSync(join(tmpdir(), "pkg-"));
   execFileSync("tar", ["xzf", join("release", tgz), "-C", d]);
