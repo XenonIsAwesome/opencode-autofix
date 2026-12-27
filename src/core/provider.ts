@@ -14,14 +14,14 @@ export interface ChangeRequest {
   headSha: string; updatedAt: string;
   /** The pipeline the forge reports as the change request's current pipeline (GitLab: head_pipeline), when it says so. */
   headPipelineId?: number;
-  hasConflicts: boolean; /** the forge has not finished computing whether it merges (GitLab: checking, unchecked): hasConflicts is then not to be trusted as "clear" */ mergeCheckPending?: boolean; approved: boolean;
+  hasConflicts: boolean; /** the forge has not finished computing whether it merges (GitLab: checking, unchecked): hasConflicts is then not to be trusted as "clear" */ mergeCheckPending?: boolean; /** undefined: unknown (not asked, or the read failed) */ approved?: boolean;
   /** Number of comments (notes written by people, not system notes) on the change request, when the forge reports it (GitLab: user_notes_count). */
   commentCount?: number;
 }
 export interface Pipeline { id: number; sha: string; /** git ref the pipeline ran on (GitLab: refs/merge-requests/N/merge for merged-results pipelines) */ ref?: string; status: "pending" | "running" | "success" | "failed" | "canceled" | "other"; url: string }
 export interface Job { id: number; name: string; stage: string; url: string; allowFailure: boolean; status: string; createdAt?: string; stuck?: boolean }
 export interface DiffStats { additions: number; deletions: number }
-export interface ThreadNote { id: number; author: string; /** display name, when the forge has one */ name?: string; /** address of the author's picture (http or https), when there is one */ avatarUrl?: string; body: string; updatedAt: string; isSelf: boolean }
+export interface ThreadNote { id: number; author: string; /** the forge's id of the author */ authorId?: number; /** display name, when the forge has one */ name?: string; /** address of the author's picture (http or https), when there is one */ avatarUrl?: string; body: string; updatedAt: string; isSelf: boolean }
 export interface Thread { id: string; resolved: boolean; resolvable: boolean; file?: string; line?: number; /** last line of a multi-line comment */ endLine?: number; diffHunk?: string; notes: ThreadNote[] }
 
 export interface ForgeProvider {
@@ -29,6 +29,8 @@ export interface ForgeProvider {
   /** Resolve a project path to a repo, or undefined when it does not exist or is not visible. */
   findRepo(path: string): Promise<RepoRef | undefined>;
   currentUser(): Promise<string>;
+  /** Is this account a bot (an access token or a service account), not a person? Without it, no author counts as one. */
+  isBot?(user: { id?: number; username: string }): Promise<boolean>;
   findChangeRequest(repo: RepoRef, branch: string): Promise<ChangeRequest | undefined>;
   getChangeRequest(repo: RepoRef, number: number): Promise<ChangeRequest>;
   /** Splits a merge request address into project path and number without asking the forge anything: "other-host" when it is on another host than this forge, undefined when it is no merge request address. */

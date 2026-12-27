@@ -55,3 +55,37 @@ Process note: the first audit prompt given to the subagent included decisions an
 **Default on.** The per-branch toggle used to be "on" only after the user said so. A branch with no remembered choice now takes the default (`autofix.defaultEnabled`, overridable from the app). It is applied when a session is first seen and when the branch changes, never to a branch with a remembered choice, so `/autofix off` sticks. It is not applied retroactively to sessions that are already running. The desktop has a real settings page registry (`SettingsPage`), so the switch is a row on the General page; the TUI has no settings API, so it is an item of the sidebar menu, and `/autofix default on|off` works everywhere. The app-made value lives in the state directory (`settings.json`), not in the config file, so the app never rewrites a user-edited JSON file.
 
 **Other projects.** The earlier rule "only this project" protected against a prompt-injected comment or log pointing the agent's tools (which use the user's token) at an unrelated project. That risk is about what the *agent* does, so the gate moved from "which project" to "who asks": the agent keeps the old limit plus an explicit allow-list (`watch.allowedProjects`, checked before any lookup of the project), while the user's own `/autofix add`, the TUI prompt and the desktop field may add any project of the same host. Another host is not supported (it would need its own credentials and provider). Merge request numbers repeat across projects, so a merge request is identified by project and number (`group/project!12`) in the controller, the tools, the commands and the UI; a bare number still means the session's own project, so nothing existing changes. A saved entry is restored without the agent's limit because it was allowed when it was added.
+
+## D15 — Notification fixes and filters (OCAF-7, OCAF-8; 2026-12-26)
+**Branch.** `ocaf-7-8-notifications`, as the spec names it.
+
+**Root causes of the duplicates (OCAF-7)**, each reproduced by a failing test first:
+1. opencode runs one plugin instance per project directory, all in one process, and every instance receives every session's events. Each restored and watched other projects' sessions, and the lock compared only the process id, so two instances delivered the same pipeline.
+2. Older activity of another session on the same branch took the merge request back.
+3. A thread's event id contained its `updated_at`, so an edit resent it; on GitLab 19.6 resolving changes `updated_at` too.
+4. A failed read of approvals read as "not approved", producing false "removed" and "approved" notices.
+Also: the handled list was read and written without a lock, the conflict counter lived only in memory, and a failed delivery lost the event.
+
+**Choices.** Only the instance of a session's own directory restores it. The lock has an owner (not just a process); switching autofix on takes the merge request over, restoring never does. An event is claimed on disk before delivery and given back if delivery fails; a crash between the two loses that event, which is preferred to sending it twice. Threads are remembered by the highest note id seen and a hash of each note. State written before this change is read as "already seen", so nothing is resent after the upgrade. Regular expressions use a small matcher of our own without backtracking (`src/core/saferegex.ts`): a time limit on the built-in engine did not stop it promptly (one pattern ran 51 s).
+
+**Owner decisions made while building.** The desktop settings are their own "Auto-Fix" section with a gear button in the panel (replacing the row on the General page of D14); muted things have their own panel, as one list, with unmuting there; settings are shared by desktop and TUI (they are stored by the server plugin); porting the desktop UI to opencode 2.6.7's native plugin format is a separate pull request and must stay backwards compatible.
+
+**Not changed.** As before this work, if the forge cannot be reached or the login has expired at the moment a session is restored, autofix stays off for it until a command.
+
+**Waiting events and restarts.** Most events are detected again from the forge after a restart. A passed pipeline and an approval notice are only a change since the last poll, so these two are saved in the merge request's state while they wait for the session, and removed when claimed.
+
+**Desktop settings tests.** The model behind the desktop Auto-Fix settings and Muted view (`src/ui/model.ts`) and the server calls they make have unit tests; the Solid views in `src/gui.tsx` have none and were checked by hand on desktop 2.4.4.
+
+**Fork merge requests.** A fork branch's merge request that lives upstream is now keyed by the upstream project, the same key as when it is added by address, so only one session watches it. State saved under the old key (the fork's path) is carried over, so nothing is resent.
+
+## D16 — Desktop UI for opencode 2.6.7 (2026-12-26)
+**Two packages, not one export.** By name, 2.4.x takes only a `.js`/`.cjs` from `./gui-experimental` and 2.6.7 only a `plugin.toml`, both resolve that one path the same way, so one package cannot serve both (read from both loaders). The old export is unchanged; the native UI is `dist/opencode-autofix-desktop/`, which is also its own package, `opencode-autofix-desktop` (owner request), with only a `./gui-experimental` export. 2.6.7 users list both; the folder inside the main package serves folder installs. Code is in `src/native/`, shares `src/ui/model.ts`, and keeps every setting in the server plugin through the RPC. Its only capability is `server-rpc`.
+
+**Verified from a registry (2026-12-26).** Both tarballs published to a local Verdaccio and installed by name (npm registry set with `npm_config_registry`): desktop 2.6.7 showed the Enable prompt, panel and settings; desktop 2.4.4 with `opencode-autofix` alone showed panel and settings; 2.4.4 with both names logged "Plugin entrypoint not found" for the second and showed the panel.
+
+**Publishing.** A release attaches both tarballs; publishing to npm is manual and needs both, at the same version. On 2026-12-26 public npm answered 404 for both names.
+
+**What the native plugin API cannot do** (contract 1.22):
+- Draw into the review window: no DOM, so no comment cards, avatars, folding or gutter markers there. Comments are listed in the panel; the only thing that can be put on a line is a draft comment, which the app also attaches to the prompt. Hence an explicit **Add to prompt** button instead of adding all comments when the count is clicked. Its file button opens the file, not the review window.
+- A pinned tab that is there before the user opens it: the panel is offered in the side panel's launcher.
+- A hover popover for CI: the status opens a menu.

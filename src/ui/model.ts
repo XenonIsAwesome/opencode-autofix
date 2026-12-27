@@ -135,3 +135,41 @@ export function entriesOf(s: Summary | undefined): MrEntry[] {
   if (s.mrs?.length) return s.mrs;
   return s.mr ? [{ mr: s.mr, ci: s.ci, ciLabel: s.ciLabel, ciDetail: s.ciDetail }] : [];
 }
+
+// ---------- filters (both settings panels) ----------
+/** What the server's `filters` call answers. */
+export interface FilterView {
+  rules: { id: string; type: "user" | "event" | "bots" | "text"; value: string; source: string; by?: "user" | "agent" }[];
+  resend: { onReopen: boolean; onEdit: boolean };
+  errors: string[];
+  events: string[];
+  authors: { username: string; bot: boolean }[];
+  muted: { at: number; mr: string; type: string; author?: string; rule: string; ruleId?: string }[];
+  mutedTotal: number;
+}
+/** Is this answer one a panel can show? A server plugin of another version may answer something else, or nothing. */
+export const isFilterView = (v: any): v is FilterView => !!v && Array.isArray(v.rules) && Array.isArray(v.events) && Array.isArray(v.authors) && Array.isArray(v.muted) && !!v.resend;
+export const EVENT_LABELS: Record<string, string> = { "ci-failed": "Failed pipelines", "ci-passed": "Passed pipelines", comments: "Review comments", conflicts: "Merge conflicts", approvals: "Approvals" };
+export const RESEND_LABELS = { onReopen: "Send a reopened thread again", onEdit: "Send an edited thread again" } as const;
+export const sourceText = (r: FilterView["rules"][number]) => (r.source === "app" ? (r.by === "agent" ? "added by the agent" : "yours") : r.source === "options" ? "plugin options, read-only" : `${r.source} config, read-only`);
+export const ruleText = (r: FilterView["rules"][number]) => (r.type === "bots" ? "All bots" : r.type === "event" ? (EVENT_LABELS[r.value] ?? r.value) : r.type === "user" ? `@${r.value}` : `“${r.value}”`);
+/**
+ * The state of an on/off rule (an event type, or all bots): on through an app rule (`id`, can be switched off), or on through a config file
+ * (`locked`, read-only).
+ */
+export function ruleSwitch(v: FilterView, type: "event" | "bots", value = ""): { on: boolean; id?: string; locked?: string; agent?: boolean } {
+  const match = v.rules.filter((r) => r.type === type && r.value === value);
+  const file = match.find((r) => r.source !== "app");
+  if (file) return { on: true, locked: sourceText(file) };
+  const app = match[0];
+  return app ? { on: true, id: app.id, agent: app.by === "agent" } : { on: false };
+}
+/** A rule as a line of the Muted panel. */
+export const mutedRuleTitle = (r: FilterView["rules"][number]) => (r.type === "event" ? `${ruleText(r)} (event type)` : ruleText(r));
+/** The Muted panel's one list: every rule in force with what it recently muted (newest first). What an unmuted rule had caught is not listed. */
+export const mutedGroups = (v: FilterView) => v.rules.map((rule) => ({ rule, events: v.muted.filter((m) => m.ruleId === rule.id) }));
+/** Recent comment authors with what can be done about each. */
+export const recentAuthors = (v: FilterView) => v.authors.map((a) => ({ ...a, kind: a.bot ? "bot" : "person", muted: v.rules.some((r) => r.type === "user" && r.value === a.username.toLowerCase()) || (a.bot && v.rules.some((r) => r.type === "bots")) }));
+const clock = (at: number) => { const d = new Date(at); const two = (n: number) => String(n).padStart(2, "0"); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+/** One muted event, shown under its rule: who (or the event type), where and when. */
+export const mutedLine = (m: FilterView["muted"][number]) => `${m.author ? `@${m.author}` : (EVENT_LABELS[m.type] ?? m.type)} · MR ${m.mr} · ${clock(m.at)}`;

@@ -1,0 +1,5 @@
+{
+  "compilerOptions": { "target": "ES2021", "module": "Preserve", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true, "lib": ["ES2023"], "types": [] },
+  "files": ["node_modules/opencode-plugin-contract/gui-experimental/opencode.d.ts"],
+  "include": ["src/native"]
+}
