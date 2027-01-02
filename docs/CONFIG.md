@@ -17,7 +17,7 @@ and the default is used; the plugin never crashes on bad config.
 | `polling.maxBackoffSeconds` | 300 | Cap for exponential backoff after errors or 429. |
 | `autofix.maxAttempts` | 3 | Fix rounds for the same failure before the status becomes "needs you". |
 | `autofix.logTailLines` | 200 | Lines of each failed job's log sent to the agent. |
-| `autofix.defaultEnabled` | `false` | Autofix starts on by itself for a branch you have not chosen for yet. A branch where you ran `/autofix off` (or turned it on) keeps that choice. The same switch is in the desktop settings (the "Auto-Fix" section), in the TUI sidebar menu and in `/autofix default on|off`; a value set there is stored in the plugin's state (`settings.json`) and wins over this file. |
+| `autofix.defaultEnabled` | `false` | Autofix starts on by itself for a branch you have not chosen for yet. A branch where you ran `/autofix off` (or turned it on) keeps that choice. The same switch is **Turn on for new branches** in the Auto-Fix settings (desktop, and the terminal via `/autofix-settings`, the command palette or **Settings...** in the merge request menu), and `/autofix default on|off`; a value set there is stored in the plugin's state (`settings.json`) and wins over this file. |
 | `filters.events` | `[]` | Event types that are never delivered to the agent: `ci-failed`, `ci-passed`, `comments`, `conflicts`, `approvals`. "Merged or closed" cannot be muted. |
 | `filters.bots` | `false` | Mute review threads started by a bot (project and group access tokens, service accounts). |
 | `filters.users` | `[]` | User names (case does not matter) whose threads are muted. A thread is judged by who **started** it. |

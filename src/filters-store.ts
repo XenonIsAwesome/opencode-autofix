@@ -31,10 +31,13 @@ export function makeFilters(store: JsonStore, load: (dir: string | undefined) =>
   return {
     list, rules, resend,
     errors: (dir: string | undefined) => rules(dir).errors,
-    /** Adds an app rule. The same rule twice is one rule; when the user adds one the agent made, it becomes the user's, so the agent cannot remove it. */
-    add(type: string, value: unknown, by: "user" | "agent"): { rule: FilterRule; added: boolean } {
+    /** Adds an app rule. The same rule twice is one rule, also when a config file in force for `dir` has it; when the user adds one the agent made, it becomes the user's, so the agent cannot remove it. */
+    add(type: string, value: unknown, by: "user" | "agent", dir?: string): { rule: FilterRule; added: boolean } {
       const norm = normalizeRule(type, value);
       if ("error" in norm) throw new Error(norm.error);
+      // an app rule of the same kind is looked at first, so that the user can still claim one the agent made
+      const fromFile = app().rules.some((r) => r.type === norm.type && r.value === norm.value) ? undefined : load(dir).filters.find((r) => r.type === norm.type && r.value === norm.value);
+      if (fromFile) return { rule: fromFile, added: false };
       let result: { rule: AppRule; added: boolean } | undefined;
       change((s) => {
         const same = s.rules.find((r) => r.type === norm.type && r.value === norm.value);

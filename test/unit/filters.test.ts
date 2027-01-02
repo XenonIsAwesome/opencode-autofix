@@ -1,6 +1,6 @@
 // OCAF-8: what is muted never reaches the agent (spec SPEC-notifications 4). Runs the real adapter on a fake host.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../src/config";
@@ -328,6 +328,19 @@ describe("bringing an unmuted rule back (the undo of the settings)", () => {
       const app = await w.load(w.project("one"));
       const call = { error: (type: string, message: string, data: object) => ({ type, message, data }) };
       expect(await (app.rpc.changeFilters as any)({ add: { type: "text", value: "/(/" } }, call)).toMatchObject({ type: "refused", message: expect.stringContaining("invalid regular expression") });
+    } finally { await w.stop(); }
+  });
+  test("muting what a config file already mutes adds no second rule", async () => {
+    const w = await startWorld();
+    try {
+      const dir = w.project("one");
+      mkdirSync(join(dir, ".opencode"), { recursive: true });
+      writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { users: ["ci-helper"] } }));
+      const app = await w.load(dir);
+      w.session("s1", dir);
+      const view: any = await (app.rpc.changeFilters as any)({ sessionID: "s1", add: { type: "user", value: "@CI-Helper" } });
+      expect(view.rules.map((r: any) => `${r.source} ${r.value}`)).toEqual(["project ci-helper"]);
+      expect(await app.tool("autofix_add_filter", "s1", { type: "user", value: "ci-helper" })).toContain("already muted");
     } finally { await w.stop(); }
   });
 });
