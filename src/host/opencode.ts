@@ -60,7 +60,7 @@ export function createPlugin() {
       const defaultEnabled = () => settings().defaultEnabled ?? cfg().config.autofix.defaultEnabled;
       const setDefault = (on: boolean) => store.write("settings.json", { ...settings(), defaultEnabled: on });
       const persist = makePersist(store);
-      const filters = makeFilters(store, load);
+      const filters = makeFilters(store, load, () => loadConfig(configDir, undefined, ctx.options).filters);
       const controller = new Controller({
         host: {
           deliver: async (sessionID, messageID, text, description) => { await ctx.session.synthetic({ sessionID, id: undefined, text, description, delivery: "queue", metadata: { autofix: true, messageID } }); },
@@ -147,8 +147,8 @@ export function createPlugin() {
             // A text rule is everything after "mute text", spaces included.
             const value = type === "text" ? (/^\s*mute\s+text\s+([\s\S]*)$/.exec(args)?.[1] ?? "").trim() : rest.slice(1).join(" ");
             if (!(RULE_TYPES as readonly string[]).includes(type) || (type !== "bots" && !value)) { await say(sessionID, `usage: /autofix mute user <name> | event <${EVENT_TYPES.join("|")}> | bots | text <phrase or /pattern/>`, "autofix usage"); return; }
-            const { rule, added } = filters.add(type, value, "user", controller.dirOf(sessionID));
-            await say(sessionID, `${added ? "Muted" : "Already muted"}: ${ruleLabel(rule)} (${rule.id}). ${rule.source === "app" ? `Undo with ${unmuteHint(rule)}` : "It is set in a config file: change it there"}.`, "autofix mute");
+            const { rule, added } = filters.add(type, value, "user");
+            await say(sessionID, `${added ? "Muted" : "Already muted"}: ${ruleLabel(rule)} (${rule.id}). Undo with ${unmuteHint(rule)}.`, "autofix mute");
             return;
           }
           case "unmute": {
@@ -250,7 +250,7 @@ export function createPlugin() {
         const announce = async (sessionID: string, message: string) => { write("info", message); await say(sessionID, `[autofix] ${message}`, "autofix filter change"); };
         editor.add(tool("autofix_list_filters", "The muting rules: which merge request events are not delivered to you, and who added each rule.", J({}), async (s) => { const d = controller.dirOf(s); return { rules: filters.list(d), resend: filters.resend(d), errors: filters.errors(d) }; }));
         editor.add(tool("autofix_add_filter", `Mute merge request events when the user asks: they are then not delivered to you. type "user" (value: a user name), "event" (value: ${EVENT_TYPES.join(", ")}), "bots" (no value) or "text" (value: a phrase, or /regular expression/, found in the comment that starts a thread). The user is told of every change.`, J({ type: { type: "string", enum: [...RULE_TYPES] }, value: { type: "string" } }, ["type"]), async (s, a) => {
-          const { rule, added } = filters.add(String(a.type), a.value, "agent", controller.dirOf(s));
+          const { rule, added } = filters.add(String(a.type), a.value, "agent");
           if (!added) return `already muted: ${ruleLabel(rule)} (${rule.id})`;
           await announce(s, `The agent added a filter: ${ruleLabel(rule)} is now muted. Undo with ${unmuteHint(rule)}.`);
           return `muted ${ruleLabel(rule)} (rule ${rule.id})`;
@@ -276,7 +276,7 @@ export function createPlugin() {
               const id = input.sessionID ? String(input.sessionID) : undefined;
               if (id) await attach(id);
               try {
-                if (input.add) filters.add(String(input.add.type), input.add.value, "user", id ? controller.dirOf(id) : home);
+                if (input.add && !filters.mutedEverywhere(String(input.add.type), input.add.value)) filters.add(String(input.add.type), input.add.value, "user");
                 if (input.remove) filters.remove(String(input.remove), "user", id ? controller.dirOf(id) : home);
                 if (input.restore) filters.restore(input.restore); // the settings' Undo: reachable from the UI only, never from an agent tool
                 for (const k of ["onReopen", "onEdit"] as const) if (typeof input.resend?.[k] === "boolean") filters.setResend(k, input.resend[k]);

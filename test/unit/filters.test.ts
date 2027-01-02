@@ -330,17 +330,22 @@ describe("bringing an unmuted rule back (the undo of the settings)", () => {
       expect(await (app.rpc.changeFilters as any)({ add: { type: "text", value: "/(/" } }, call)).toMatchObject({ type: "refused", message: expect.stringContaining("invalid regular expression") });
     } finally { await w.stop(); }
   });
-  test("muting what a config file already mutes adds no second rule", async () => {
+  test("the settings add no second rule for what the global config mutes everywhere; commands, tools and project configs are as before", async () => {
     const w = await startWorld();
     try {
       const dir = w.project("one");
+      const global = join(w.root, "config", "opencode");
+      mkdirSync(global, { recursive: true });
+      writeFileSync(join(global, "opencode-autofix.json"), JSON.stringify({ filters: { users: ["ci-helper"] } }));
       mkdirSync(join(dir, ".opencode"), { recursive: true });
-      writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { users: ["ci-helper"] } }));
+      writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { users: ["local-helper"] } }));
       const app = await w.load(dir);
       w.session("s1", dir);
-      const view: any = await (app.rpc.changeFilters as any)({ sessionID: "s1", add: { type: "user", value: "@CI-Helper" } });
-      expect(view.rules.map((r: any) => `${r.source} ${r.value}`)).toEqual(["project ci-helper"]);
-      expect(await app.tool("autofix_add_filter", "s1", { type: "user", value: "ci-helper" })).toContain("already muted");
+      const add = async (value: string) => (await (app.rpc.changeFilters as any)({ sessionID: "s1", add: { type: "user", value } })).rules.map((r: any) => `${r.source} ${r.value}`);
+      expect(await add("@CI-Helper")).toEqual(["global ci-helper", "project local-helper"]);
+      // a project's rule does not reach other projects, so the app rule is still made
+      expect(await add("local-helper")).toEqual(["global ci-helper", "project local-helper", "app local-helper"]);
+      expect(await app.tool("autofix_add_filter", "s1", { type: "user", value: "ci-helper" })).toContain("muted user ci-helper");
     } finally { await w.stop(); }
   });
 });

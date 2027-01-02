@@ -13,7 +13,8 @@ const MAX_APP_RULES = 200;
 
 export type Loaded = { config: Config; errors: string[]; filters: FilterRule[] };
 
-export function makeFilters(store: JsonStore, load: (dir: string | undefined) => Loaded) {
+/** `everywhere` gives the config rules that are in force in every project: the global file and the plugin options. */
+export function makeFilters(store: JsonStore, load: (dir: string | undefined) => Loaded, everywhere: () => FilterRule[] = () => []) {
   const app = () => store.read<AppFilters>(FILE, empty());
   const change = (f: (state: AppFilters) => unknown) => store.update<AppFilters>(FILE, empty, f);
   const appRules = (): FilterRule[] => app().rules.map((r) => ({ ...r, source: "app" }));
@@ -31,13 +32,10 @@ export function makeFilters(store: JsonStore, load: (dir: string | undefined) =>
   return {
     list, rules, resend,
     errors: (dir: string | undefined) => rules(dir).errors,
-    /** Adds an app rule. The same rule twice is one rule, also when a config file in force for `dir` has it; when the user adds one the agent made, it becomes the user's, so the agent cannot remove it. */
-    add(type: string, value: unknown, by: "user" | "agent", dir?: string): { rule: FilterRule; added: boolean } {
+    /** Adds an app rule. The same rule twice is one rule; when the user adds one the agent made, it becomes the user's, so the agent cannot remove it. */
+    add(type: string, value: unknown, by: "user" | "agent"): { rule: FilterRule; added: boolean } {
       const norm = normalizeRule(type, value);
       if ("error" in norm) throw new Error(norm.error);
-      // an app rule of the same kind is looked at first, so that the user can still claim one the agent made
-      const fromFile = app().rules.some((r) => r.type === norm.type && r.value === norm.value) ? undefined : load(dir).filters.find((r) => r.type === norm.type && r.value === norm.value);
-      if (fromFile) return { rule: fromFile, added: false };
       let result: { rule: AppRule; added: boolean } | undefined;
       change((s) => {
         const same = s.rules.find((r) => r.type === norm.type && r.value === norm.value);
@@ -54,6 +52,16 @@ export function makeFilters(store: JsonStore, load: (dir: string | undefined) =>
         return true;
       });
       return { rule: { ...result!.rule, source: "app" }, added: result!.added };
+    },
+    /**
+     * The global config file or the plugin options already mute this in every project, so the settings need no app rule beside it.
+     * A project's config file does not count (an app rule applies to the other projects too), nor when there is an app rule, which the user may claim.
+     */
+    mutedEverywhere(type: string, value: unknown): boolean {
+      const norm = normalizeRule(type, value);
+      if ("error" in norm) return false;
+      const same = (r: { type: string; value: string }) => r.type === norm.type && r.value === norm.value;
+      return !app().rules.some(same) && everywhere().some(same);
     },
     /** Removes an app rule. The agent may remove only what it added; config-file rules are changed in their file. */
     remove(id: string, by: "user" | "agent", dir?: string): FilterRule {

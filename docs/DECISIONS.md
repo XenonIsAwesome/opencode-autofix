@@ -98,6 +98,8 @@ Same design on the terminal and both desktop pages; wording and view logic are i
 
 - `changeFilters` declares the RPC error `refused` and returns it for a change it will not make. A thrown error reaches a UI as "RPC call failed" on every opencode version, so the message (bad pattern, 200-rule limit) would be lost.
 
+- The settings' `changeFilters` adds no app rule for what the global config file or the plugin options already mute ("adding an existing rule does not duplicate it"). A project's config file does not count: app rules apply to every project, so the rule is still made, and that project's view lists both. `/autofix mute` and the agent's tool behave as before.
+
 **Terminal.** One custom dialog (`ui.dialog.show`) with its own keys, in the host's `modal` keymap mode. The palette entry and `/autofix-settings` are registered from the `app` slot, which is mounted with the sidebar hidden; the layer needs `mode: "global"`, or the host lists no command. Rule changes do not use `DialogSelectOptions.actions`, which 2.0.0 does not have. Colors are the host theme's; 2.6.7 renamed `text.default`/`text.subdued` to `base`/`muted`, and the dialog reads both. The dialog reads the state again every 5 seconds. When the terminal is too low the list scrolls; title, top switch, tabs, help and key hints stay.
 
 **Install and version notes.** opencode 2.0.0 does not load a package folder (neither the server plugin nor the terminal plugin), only a plugin file and a plain `tui` folder, as the offline install does (unchanged from before). The terminal end-to-end test installs that way on every version.
