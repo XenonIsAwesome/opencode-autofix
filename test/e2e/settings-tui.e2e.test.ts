@@ -113,6 +113,16 @@ if (BIN && !tmux) console.warn("NOT RUN: the terminal-UI settings scenarios need
     await write("coverage report");
     await key("Enter");
     await see("Muted 2");
+    expect(cursor()).toContain("+ Mute a text..."); // back on the row it was opened from, not on the new rule
+    // a rule removed elsewhere, above the selected one, does not move the selection
+    await goto("coverage report");
+    const other = (await rpc("filters")).rules.find((r: any) => r.value === "renovate-bot");
+    await rpc("changeFilters", { remove: other.id });
+    await see("Muted 1");
+    expect(cursor()).toContain("coverage report");
+    await rpc("changeFilters", { add: { type: "user", value: "renovate-bot" } });
+    await see("Muted 2");
+    expect(cursor()).toContain("coverage report");
     // ctrl+d removes at once; enter asks first
     await key("Up", "Up", "Up");
     await goto("@renovate-bot");

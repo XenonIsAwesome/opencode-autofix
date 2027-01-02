@@ -32,8 +32,10 @@ interface Row {
 }
 type Line = { type: "gap" } | { type: "head"; title: string; note?: string } | { type: "fixed"; title: string; right?: string; warning?: boolean } | { type: "row"; row: Row };
 
+/** The selected row, by id: rules come and go above it. The index is where to stay when the row itself is gone. */
+interface Cursor { id?: string; index: number }
 /** What stays while a prompt or a confirmation replaces the dialog. */
-interface Session { ctx: any; sessionID?: string; tab: SettingsTab; row: number; top: number; loaded: boolean; settings: Settings; changed: (s: SettingsState) => void }
+interface Session { ctx: any; sessionID?: string; tab: SettingsTab; cursor: Cursor; top: number; loaded: boolean; settings: Settings; changed: (s: SettingsState) => void }
 
 const toast = (ctx: any, message: string, variant = "warning") => ctx.ui.toast.show({ title: "autofix", message: message.slice(0, 200), variant, duration: 6000 });
 
@@ -46,7 +48,7 @@ export function openSettings(ctx: any, sessionID: string | undefined = route(ctx
   const location = ctx.location?.directory ? { location: { directory: ctx.location.directory } } : { location: undefined };
   const rpc = () => ctx.client.rpc(AutofixRpc);
   const id = sessionID ? { sessionID } : {};
-  const session = { ctx, sessionID, tab: "notifications", row: 0, top: 0, loaded: false, changed: () => {} } as unknown as Session;
+  const session = { ctx, sessionID, tab: "notifications", cursor: { index: 0 }, top: 0, loaded: false, changed: () => {} } as unknown as Session;
   let lastError: string | undefined;
   session.settings = createSettings({
     settings: () => rpc().settings({}, location),
@@ -125,7 +127,7 @@ export function SettingsDialog(props: { session: Session }) {
   const { ctx } = session;
   const [state, setState] = createSignal(session.settings.state(), { equals: false });
   const [tab, setTab] = createSignal(session.tab);
-  const [cursor, setCursor] = createSignal(session.row);
+  const [cursor, setCursor] = createSignal(session.cursor);
   const [loaded, setLoaded] = createSignal(session.loaded);
   session.changed = setState;
   const refresh = () => void session.settings.refresh().then(() => { session.loaded = true; setState(session.settings.state()); setLoaded(true); });
@@ -160,10 +162,16 @@ export function SettingsDialog(props: { session: Session }) {
   const top = createMemo(() => topRow(state()));
   const lines = createMemo(() => linesOf(tab(), state()));
   const rows = createMemo(() => [top(), ...lines().flatMap((l) => (l.type === "row" ? [l.row] : []))]);
-  const at = createMemo(() => Math.max(0, Math.min(cursor(), rows().length - 1)));
+  const at = createMemo(() => {
+    const all = rows(); const c = cursor();
+    let i = all.findIndex((r) => r.id === c.id);
+    if (i < 0) i = Math.max(0, Math.min(c.index, all.length - 1));
+    c.id = all[i]!.id; c.index = i;
+    return i;
+  });
   const selected = () => rows()[at()]!;
 
-  const select = (i: number) => { session.row = i; setCursor(i); };
+  const select = (i: number) => { session.cursor = { id: rows()[i]?.id, index: i }; setCursor(session.cursor); };
   const selectRow = (row: Row) => { const i = rows().findIndex((r) => r.id === row.id); if (i >= 0) select(i); };
   const move = (by: number) => select((at() + by + rows().length) % rows().length);
   const go = (to: SettingsTab) => { if (to === tab() || !state().view) return; session.settings.dismissUndo(); session.tab = to; session.top = 0; setTab(to); select(1); };
