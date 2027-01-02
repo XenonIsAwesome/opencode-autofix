@@ -60,7 +60,7 @@ export function createPlugin() {
       const defaultEnabled = () => settings().defaultEnabled ?? cfg().config.autofix.defaultEnabled;
       const setDefault = (on: boolean) => store.write("settings.json", { ...settings(), defaultEnabled: on });
       const persist = makePersist(store);
-      const filters = makeFilters(store, load);
+      const filters = makeFilters(store, load, () => loadConfig(configDir, undefined, ctx.options).filters);
       const controller = new Controller({
         host: {
           deliver: async (sessionID, messageID, text, description) => { await ctx.session.synthetic({ sessionID, id: undefined, text, description, delivery: "queue", metadata: { autofix: true, messageID } }); },
@@ -272,14 +272,20 @@ export function createPlugin() {
             settings: async () => json({ defaultEnabled: defaultEnabled(), configDefault: cfg().config.autofix.defaultEnabled }),
             setSettings: async (input: any) => { if (typeof input.defaultEnabled === "boolean") setDefault(input.defaultEnabled); return json({ defaultEnabled: defaultEnabled(), configDefault: cfg().config.autofix.defaultEnabled }); },
             filters: async (input: any) => { if (input.sessionID) await attach(String(input.sessionID)); return filterView(input.sessionID ? String(input.sessionID) : undefined); },
-            changeFilters: async (input: any) => {
+            changeFilters: async (input: any, call?: { error?: (type: string, message: string, data: object) => unknown }) => {
               const id = input.sessionID ? String(input.sessionID) : undefined;
               if (id) await attach(id);
               try {
-                if (input.add) filters.add(String(input.add.type), input.add.value, "user");
+                if (input.add && !filters.mutedEverywhere(String(input.add.type), input.add.value)) filters.add(String(input.add.type), input.add.value, "user");
                 if (input.remove) filters.remove(String(input.remove), "user", id ? controller.dirOf(id) : home);
+                if (input.restore) filters.restore(input.restore); // the settings' Undo: reachable from the UI only, never from an agent tool
                 for (const k of ["onReopen", "onEdit"] as const) if (typeof input.resend?.[k] === "boolean") filters.setResend(k, input.resend[k]);
-              } catch (e: any) { throw new Error(redact(String(e?.message ?? e))); }
+              } catch (e: any) {
+                // A declared error keeps its message on the way to the UI; a thrown one arrives as "RPC call failed".
+                const message = redact(String(e?.message ?? e));
+                if (call?.error) return call.error("refused", message, {}); // the (empty) data must match the declared schema
+                throw new Error(message);
+              }
               return filterView(id);
             },
             addMr: async (input: any) => { const id = String(input.sessionID); await ensure(id); try { await controller.track(id, String(input.ref), "user"); } catch (e: any) { throw new Error(redact(String(e?.message ?? e))); } return json(controller.view(id)); },

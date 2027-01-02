@@ -102,7 +102,7 @@ A tool that posts with a normal user’s token looks like a person; the user mut
 ### 4.5 Settings panel
 
 - **F11.** Desktop: an Auto-Fix section on the existing settings page with every rule type, both resend switches, recent comment authors (tagged bot or person, mute in one click), and a Muted view reached from that section: one list of what is muted, each entry with an unmute button and what it recently muted under it. The merge request panel has a gear button that opens the section. A desktop without `SettingsPage` keeps the commands.
-- **F12.** TUI: a “Filters” entry in the sidebar dots menu that opens a dialog with the same options. Its Muted panel is the same single list; `ctrl+d` unmutes the selected line (choosing a line asks first, for an opencode without dialog key actions).
+- **F12.** TUI: a “Filters” entry in the sidebar dots menu that opens a dialog with the same options. Its Muted panel is the same single list; `ctrl+d` unmutes the selected line (choosing a line asks first, for an opencode without dialog key actions). *(Replaced by the “Auto-Fix settings” dialog, see docs/DECISIONS.md D17.)*
 - **F13.** Commands, working without any panel: `/autofix filter` (list rules with IDs), `/autofix mute user <name>`, `/autofix mute event <type>`, `/autofix mute bots`, `/autofix mute text <phrase or /pattern/>`, `/autofix unmute <id>`, and `/autofix resend reopen|edit on|off`.
 - **F14.** A newer UI with an older server plugin, or the reverse, must not break the panel; it hides what is not available.
 

@@ -136,10 +136,38 @@ export function entriesOf(s: Summary | undefined): MrEntry[] {
   return s.mr ? [{ mr: s.mr, ci: s.ci, ciLabel: s.ciLabel, ciDetail: s.ciDetail }] : [];
 }
 
-// ---------- filters (both settings panels) ----------
+// ---------- Auto-Fix settings (the terminal dialog and both desktop pages) ----------
+// All wording and view logic of the settings lives here, so the three surfaces cannot drift apart. A surface only draws it.
+
+export const TEXT = {
+  title: "Auto-Fix",
+  dialogTitle: "Auto-Fix settings",
+  subtitle: "When Auto-Fix starts, and what it tells the agent about your merge requests.",
+  footer: "Changes apply right away, for every project, here and in the terminal.",
+  default: { label: "Turn on for new branches", description: "Starts by itself. A branch where you switched it on or off keeps your choice." },
+  tabs: { notifications: "Notifications", muted: "Muted" },
+  wake: { heading: "Wake the agent when", note: "An event you switch off still shows in the merge request panel." },
+  ended: { label: "Merged or closed", description: "The agent always hears about this.", badge: "Always on", mark: "always on" },
+  resend: { heading: "Send a thread again when", note: "A new reply always sends it." },
+  botsHeading: "Bots",
+  bots: { label: "Ignore all bots", description: "Threads started by access tokens and service accounts." },
+  people: { heading: "People and phrases", note: "Threads they match never reach the agent." },
+  add: {
+    mute: "Mute", unmute: "Unmute", person: "Person", text: "Text",
+    personPlaceholder: "user name", textPlaceholder: "phrase or /pattern/",
+    authors: "Recent comment authors:", textHelp: "Matches a thread’s first comment. /slashes/ make a regular expression.",
+  },
+  empty: { title: "Nothing is muted", description: "Mute a person or a phrase to keep noise away from the agent." },
+  undo: "Undo",
+} as const;
+
+export type SettingsTab = "notifications" | "muted";
+export type RuleType = "user" | "event" | "bots" | "text";
+export interface Rule { id: string; type: RuleType; value: string; source: string; by?: "user" | "agent" }
+
 /** What the server's `filters` call answers. */
 export interface FilterView {
-  rules: { id: string; type: "user" | "event" | "bots" | "text"; value: string; source: string; by?: "user" | "agent" }[];
+  rules: Rule[];
   resend: { onReopen: boolean; onEdit: boolean };
   errors: string[];
   events: string[];
@@ -149,27 +177,205 @@ export interface FilterView {
 }
 /** Is this answer one a panel can show? A server plugin of another version may answer something else, or nothing. */
 export const isFilterView = (v: any): v is FilterView => !!v && Array.isArray(v.rules) && Array.isArray(v.events) && Array.isArray(v.authors) && Array.isArray(v.muted) && !!v.resend;
-export const EVENT_LABELS: Record<string, string> = { "ci-failed": "Failed pipelines", "ci-passed": "Passed pipelines", comments: "Review comments", conflicts: "Merge conflicts", approvals: "Approvals" };
-export const RESEND_LABELS = { onReopen: "Send a reopened thread again", onEdit: "Send an edited thread again" } as const;
-export const sourceText = (r: FilterView["rules"][number]) => (r.source === "app" ? (r.by === "agent" ? "added by the agent" : "yours") : r.source === "options" ? "plugin options, read-only" : `${r.source} config, read-only`);
-export const ruleText = (r: FilterView["rules"][number]) => (r.type === "bots" ? "All bots" : r.type === "event" ? (EVENT_LABELS[r.value] ?? r.value) : r.type === "user" ? `@${r.value}` : `“${r.value}”`);
+
+/** The events that can be switched off, in the order they are listed. */
+export const EVENT_ROWS = [
+  { key: "ci-failed", label: "A pipeline fails", description: "Sent with the end of each failed job’s log." },
+  { key: "ci-passed", label: "A pipeline passes", description: "Lets the agent carry on, for example with replies." },
+  { key: "comments", label: "Someone comments", description: "Unresolved review threads." },
+  { key: "conflicts", label: "A merge conflict appears", description: "The branch no longer merges cleanly." },
+  { key: "approvals", label: "It gets approved", description: "Approvals given or removed." },
+] as const;
+export const RESEND_ROWS = [
+  { key: "onReopen", label: "It is reopened", description: "A resolved thread is opened again." },
+  { key: "onEdit", label: "A comment is edited", description: "Any comment in the thread changes." },
+] as const;
+
+export const sourceText = (r: Rule) => (r.source === "app" ? (r.by === "agent" ? "added by the agent" : "yours") : r.source === "options" ? "plugin options, read-only" : `${r.source} config, read-only`);
+/** Where a read-only rule is set, as in "change it there". */
+export const sourceName = (source: string) => (source === "options" ? "plugin options" : `${source} config file`);
+export const changeThereText = (source: string) => `Set in the ${sourceName(source)}: change it there.`;
+
 /**
- * The state of an on/off rule (an event type, or all bots): on through an app rule (`id`, can be switched off), or on through a config file
- * (`locked`, read-only).
+ * The state of the rule behind a switch (an event type, or all bots): `on` means the rule exists, through an app rule (`id`, can be removed) or through a
+ * config file or the plugin's options (`locked`, read-only; `source` says which).
  */
-export function ruleSwitch(v: FilterView, type: "event" | "bots", value = ""): { on: boolean; id?: string; locked?: string; agent?: boolean } {
+export function ruleSwitch(v: FilterView, type: "event" | "bots", value = ""): { on: boolean; id?: string; locked?: string; source?: string; agent?: boolean } {
   const match = v.rules.filter((r) => r.type === type && r.value === value);
   const file = match.find((r) => r.source !== "app");
-  if (file) return { on: true, locked: sourceText(file) };
+  if (file) return { on: true, locked: sourceText(file), source: file.source };
   const app = match[0];
   return app ? { on: true, id: app.id, agent: app.by === "agent" } : { on: false };
 }
-/** A rule as a line of the Muted panel. */
-export const mutedRuleTitle = (r: FilterView["rules"][number]) => (r.type === "event" ? `${ruleText(r)} (event type)` : ruleText(r));
-/** The Muted panel's one list: every rule in force with what it recently muted (newest first). What an unmuted rule had caught is not listed. */
-export const mutedGroups = (v: FilterView) => v.rules.map((rule) => ({ rule, events: v.muted.filter((m) => m.ruleId === rule.id) }));
-/** Recent comment authors with what can be done about each. */
-export const recentAuthors = (v: FilterView) => v.authors.map((a) => ({ ...a, kind: a.bot ? "bot" : "person", muted: v.rules.some((r) => r.type === "user" && r.value === a.username.toLowerCase()) || (a.bot && v.rules.some((r) => r.type === "bots")) }));
+export interface EventRow { key: string; label: string; description: string; on: boolean; locked?: string; source?: string }
+/** The "Wake the agent when" rows. The switch is the reverse of the stored rule: on means the agent is woken, off means an `event` rule exists. */
+export function eventRows(v: FilterView): EventRow[] {
+  return EVENT_ROWS.filter((e) => v.events.includes(e.key)).map((e) => { const s = ruleSwitch(v, "event", e.key); return { ...e, on: !s.on, locked: s.locked, source: s.source }; });
+}
+/** "4 of 5 on". "Merged or closed" is not one of them. */
+export const eventCount = (v: FilterView) => { const rows = eventRows(v); return `${rows.filter((r) => r.on).length} of ${rows.length} on`; };
+
+export const ruleKind = (r: Pick<Rule, "type" | "value">) => (r.type === "user" ? "Person" : r.value.length > 1 && r.value.startsWith("/") && r.value.endsWith("/") ? "Pattern" : "Text");
+export const ruleName = (r: Pick<Rule, "type" | "value">) => (r.type === "user" ? `@${r.value}` : r.value);
+/** The rules of the Muted list: people, texts and patterns from any source (event and bot rules are switches, not rows). */
+export const peopleRules = (v: FilterView) => v.rules.filter((r) => r.type === "user" || r.type === "text");
+export const tabTitle = (v: FilterView | undefined) => { const n = v ? peopleRules(v).length : 0; return n ? `${TEXT.tabs.muted} ${n}` : TEXT.tabs.muted; };
+export const ruleCount = (v: FilterView) => { const n = peopleRules(v).length; return n ? `${n} ${n === 1 ? "rule" : "rules"}` : ""; };
+
+const EVENT_NAMES: Record<string, string> = Object.fromEntries(EVENT_ROWS.map((e) => [e.key, e.key === "ci-failed" ? "a failed pipeline" : e.key === "ci-passed" ? "a passed pipeline" : e.key]));
 const clock = (at: number) => { const d = new Date(at); const two = (n: number) => String(n).padStart(2, "0"); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
-/** One muted event, shown under its rule: who (or the event type), where and when. */
-export const mutedLine = (m: FilterView["muted"][number]) => `${m.author ? `@${m.author}` : (EVENT_LABELS[m.type] ?? m.type)} · MR ${m.mr} · ${clock(m.at)}`;
+/** "last caught @author in !7, MM-DD HH:mm" (local time) from the newest entry of the muted log for this rule, or undefined when the log has none. */
+export function lastCaught(v: FilterView, ruleId: string): string | undefined {
+  const m = v.muted.filter((x) => x.ruleId === ruleId).reduce<FilterView["muted"][number] | undefined>((a, b) => (a && a.at >= b.at ? a : b), undefined);
+  return m ? `last caught ${m.author ? `@${m.author}` : (EVENT_NAMES[m.type] ?? m.type)} in ${m.mr}, ${clock(m.at)}` : undefined;
+}
+
+export interface RuleRow {
+  id: string; type: RuleType; value: string;
+  kind: "Person" | "Text" | "Pattern"; name: string;
+  /** Made by a config file or the plugin's options: shown, but it cannot be unmuted here. */
+  readOnly: boolean;
+  /** "Config file" or "Plugin options", on a read-only rule. */
+  lock?: string;
+  source: string;
+  /** who added it, in one word: you, agent, config, options */
+  short: string;
+  detail: string;
+}
+export function ruleRows(v: FilterView): RuleRow[] {
+  return peopleRules(v).map((r) => {
+    const readOnly = r.source !== "app";
+    const caught = lastCaught(v, r.id);
+    return {
+      id: r.id, type: r.type, value: r.value, kind: ruleKind(r), name: ruleName(r), readOnly, source: r.source,
+      lock: readOnly ? (r.source === "options" ? "Plugin options" : "Config file") : undefined,
+      short: r.source === "app" ? (r.by === "agent" ? "agent" : "you") : r.source === "options" ? "options" : "config",
+      detail: readOnly
+        ? [`From the ${sourceName(r.source)}`, "read-only", caught].filter(Boolean).join(" · ")
+        : [r.by === "agent" ? "Added by the agent" : "Added by you", caught ?? "nothing caught yet"].join(" · "),
+    };
+  });
+}
+/** Recent comment authors who can be muted in one step: at most 8, without anyone already muted (bots included while all bots are ignored). */
+export function authorSuggestions(v: FilterView): string[] {
+  const allBots = v.rules.some((r) => r.type === "bots");
+  return v.authors.filter((a) => !(a.bot && allBots) && !v.rules.some((r) => r.type === "user" && r.value === a.username.toLowerCase())).slice(0, 8).map((a) => a.username);
+}
+
+// ---------- the settings' state and changes ----------
+/** The four calls of the server plugin the settings use (src/rpc.ts). */
+export interface SettingsApi {
+  settings(): Promise<any>;
+  setSettings(input: { defaultEnabled: boolean }): Promise<any>;
+  filters(): Promise<any>;
+  changeFilters(input: Record<string, unknown>): Promise<any>;
+}
+export interface SettingsState {
+  /** undefined while it is not known: the switch is disabled then */
+  defaultOn?: boolean;
+  /** why the switch cannot be used (a server plugin without `settings`) */
+  defaultError?: string;
+  /** undefined with a server plugin that has no `filters`: only the top switch is shown then */
+  view?: FilterView;
+  /** the server's message for a refused change */
+  error?: string;
+  /** the rule just unmuted, until the next add, unmute or tab switch */
+  undo?: { id: string; type: RuleType; value: string; by?: "user" | "agent"; name: string };
+}
+export const errorMessage = (e: any) => String(e?.message ?? e?.type ?? e);
+
+/**
+ * The state behind one open settings view. Every change applies at once: it is sent to the server and the answer is shown, and after a refused one the
+ * state is read again. `changed` is called whenever `state()` is a new object.
+ */
+export function createSettings(api: SettingsApi, changed: (s: SettingsState) => void = () => {}) {
+  let state: SettingsState = {};
+  let shown = JSON.stringify(state);
+  let edits = 0; // a read that started before a change is out of date
+  const set = (patch: Partial<SettingsState>) => {
+    const next = { ...state, ...patch };
+    const now = JSON.stringify(next);
+    if (now === shown) return;
+    state = next; shown = now; changed(state);
+  };
+  const viewOf = (r: unknown): Partial<SettingsState> => (isFilterView(r) ? { view: r } : {});
+
+  const refresh = async () => {
+    const at = edits;
+    const [settings, filters] = await Promise.allSettled([Promise.resolve().then(() => api.settings()), Promise.resolve().then(() => api.filters())]);
+    if (at !== edits) return;
+    const patch: Partial<SettingsState> = {};
+    if (settings.status === "fulfilled" && typeof settings.value?.defaultEnabled === "boolean") { patch.defaultOn = settings.value.defaultEnabled; patch.defaultError = undefined; }
+    // A failed read after a good one is a passing problem: what is shown stays.
+    else if (state.defaultOn === undefined) patch.defaultError = `Not available: ${settings.status === "rejected" ? errorMessage(settings.reason) : "this version of the plugin has no such setting"}`;
+    if (filters.status === "fulfilled") Object.assign(patch, viewOf(filters.value));
+    set(patch);
+  };
+
+  /** One change of the filters. Refused: the server's message, and what is really there. */
+  const change = async (input: Record<string, unknown>): Promise<FilterView | undefined> => {
+    edits++;
+    set({ error: undefined }); // so that the same refusal is shown again
+    try {
+      const r = await api.changeFilters(input);
+      set({ ...viewOf(r), error: undefined });
+      return isFilterView(r) ? r : undefined;
+    } catch (e) {
+      edits++;
+      set({ error: errorMessage(e) });
+      await refresh();
+      return undefined;
+    }
+  };
+
+  return {
+    state: () => state,
+    refresh,
+    async setDefault(on: boolean) {
+      const before = state.defaultOn;
+      if (before === undefined) return;
+      edits++;
+      set({ defaultOn: on, error: undefined });
+      try { const r = await api.setSettings({ defaultEnabled: on }); edits++; set({ defaultOn: typeof r?.defaultEnabled === "boolean" ? r.defaultEnabled : on, error: undefined }); }
+      catch (e) { edits++; set({ defaultOn: before, error: errorMessage(e) }); await refresh(); }
+    },
+    /** `wake` on: the agent is woken by this event (the mute rule is removed); off: the rule is added. */
+    async setEvent(key: string, wake: boolean) {
+      if (!state.view) return;
+      const s = ruleSwitch(state.view, "event", key);
+      if (s.locked || s.on === !wake) return;
+      await change(wake ? { remove: s.id } : { add: { type: "event", value: key } });
+    },
+    async setBots(ignore: boolean) {
+      if (!state.view) return;
+      const s = ruleSwitch(state.view, "bots");
+      if (s.locked || s.on === ignore) return;
+      await change(ignore ? { add: { type: "bots" } } : { remove: s.id });
+    },
+    async setResend(key: "onReopen" | "onEdit", on: boolean) { await change({ resend: { [key]: on } }); },
+    /** Adds a person or a text. A leading `@` of a user name is dropped; blank input does nothing; the server keeps one of the same rule. */
+    async mute(type: "user" | "text", input: string): Promise<boolean> {
+      const value = type === "user" ? input.trim().replace(/^@/, "").trim() : input.trim();
+      if (!value) return false;
+      set({ undo: undefined });
+      return !!(await change({ add: { type, value } }));
+    },
+    async unmute(id: string) {
+      const rule = state.view?.rules.find((r) => r.id === id && r.source === "app");
+      if (!rule) return;
+      set({ undo: undefined });
+      if (await change({ remove: id })) set({ undo: { id: rule.id, type: rule.type, value: rule.value, by: rule.by, name: ruleName(rule) } });
+    },
+    /** Brings the unmuted rule back as it was (same id, author and catch history). */
+    async undo() {
+      const u = state.undo;
+      if (!u) return;
+      set({ undo: undefined });
+      const after = await change({ restore: { id: u.id, type: u.type, value: u.value, by: u.by ?? "user" } });
+      // An older server plugin ignores `restore`: add the rule again.
+      if (after && !after.rules.some((r) => r.type === u.type && r.value === u.value)) await change({ add: { type: u.type, value: u.value } });
+    },
+    dismissUndo() { set({ undo: undefined }); },
+  };
+}
+export type Settings = ReturnType<typeof createSettings>;

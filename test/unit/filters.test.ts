@@ -1,12 +1,15 @@
 // OCAF-8: what is muted never reaches the agent (spec SPEC-notifications 4). Runs the real adapter on a fake host.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../src/config";
 import { compileRules, normalizeRule, MAX_PATTERN, type FilterRule } from "../../src/core/filters";
 import { compilePattern } from "../../src/core/saferegex";
 import { GitLabProvider } from "../../src/gitlab/provider";
 import { Http } from "../../src/http";
+import { makeFilters } from "../../src/filters-store";
+import { JsonStore } from "../../src/state";
 import { startWorld, type World } from "../harness/plugin-host";
 
 const rule = (type: FilterRule["type"], value = "", id = "a1"): FilterRule => ({ id, type, value, source: "app" });
@@ -286,6 +289,63 @@ describe("one place for the desktop and the TUI", () => {
       expect(seen).toContain('"sam"');
       expect(seen).toContain('"onEdit":true');
       expect(seen).toContain('"defaultEnabled":true');
+    } finally { await w.stop(); }
+  });
+});
+
+describe("bringing an unmuted rule back (the undo of the settings)", () => {
+  test("the same rule returns with its id and author, so the agent can still remove its own", async () => {
+    const w = await startWorld();
+    try {
+      const app = await w.load(w.project("one"));
+      const rules = async () => ((await app.rpc.filters!({})) as any).rules;
+      await app.rpc.changeFilters!({ add: { type: "user", value: "sam" } });
+      await app.rpc.changeFilters!({ add: { type: "user", value: "kim" } });
+      const [rule, other] = await rules();
+      await app.rpc.changeFilters!({ remove: rule.id });
+      await app.rpc.changeFilters!({ restore: { id: rule.id, type: "user", value: "sam", by: "agent" } });
+      expect(await rules()).toEqual([{ id: rule.id, type: "user", value: "sam", by: "agent", source: "app" }, other]); // in its old place
+    } finally { await w.stop(); }
+  });
+  test("refused: an id in use or never given out, and a malformed rule; the same rule twice stays one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "restore-"));
+    const filters = makeFilters(new JsonStore(dir), () => ({ config: { resend: { onReopen: false, onEdit: false } } as any, errors: [], filters: [] }));
+    const { rule: made } = filters.add("text", "coverage", "agent");
+    const back = (o: Record<string, unknown>) => () => filters.restore({ id: made.id, type: "text", value: "coverage", by: "agent", ...o });
+    expect(back({})).toThrow("is in use");
+    filters.remove(made.id, "user");
+    for (const bad of [{ id: "a99" }, { id: "g:text:coverage" }, { id: 1 }, { type: "nope" }, { value: "/(/" }, { value: 5 }, { type: "user", value: "@Sam" }, { by: "bot" }]) expect(back(bad)).toThrow("not a rule that can be restored");
+    expect(filters.list(undefined)).toEqual([]);
+    back({})();
+    filters.remove(made.id, "agent"); // it is still the agent's own
+    const again = filters.add("text", "coverage", "user").rule;
+    back({})();
+    expect(filters.list(undefined).map((r) => r.id)).toEqual([again.id]);
+  });
+  test("a refused change is a declared RPC error, so its message reaches the UI", async () => {
+    const w = await startWorld();
+    try {
+      const app = await w.load(w.project("one"));
+      const call = { error: (type: string, message: string, data: object) => ({ type, message, data }) };
+      expect(await (app.rpc.changeFilters as any)({ add: { type: "text", value: "/(/" } }, call)).toMatchObject({ type: "refused", message: expect.stringContaining("invalid regular expression") });
+    } finally { await w.stop(); }
+  });
+  test("the settings add no second rule for what the global config mutes everywhere; commands, tools and project configs are as before", async () => {
+    const w = await startWorld();
+    try {
+      const dir = w.project("one");
+      const global = join(w.root, "config", "opencode");
+      mkdirSync(global, { recursive: true });
+      writeFileSync(join(global, "opencode-autofix.json"), JSON.stringify({ filters: { users: ["ci-helper"] } }));
+      mkdirSync(join(dir, ".opencode"), { recursive: true });
+      writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { users: ["local-helper"] } }));
+      const app = await w.load(dir);
+      w.session("s1", dir);
+      const add = async (value: string) => (await (app.rpc.changeFilters as any)({ sessionID: "s1", add: { type: "user", value } })).rules.map((r: any) => `${r.source} ${r.value}`);
+      expect(await add("@CI-Helper")).toEqual(["global ci-helper", "project local-helper"]);
+      // a project's rule does not reach other projects, so the app rule is still made
+      expect(await add("local-helper")).toEqual(["global ci-helper", "project local-helper", "app local-helper"]);
+      expect(await app.tool("autofix_add_filter", "s1", { type: "user", value: "ci-helper" })).toContain("muted user ci-helper");
     } finally { await w.stop(); }
   });
 });

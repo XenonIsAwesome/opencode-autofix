@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bucketLook, canEnable, ciLook, ciPanel, ciSummaryText, COLORS, entriesOf, mrIcon, mrName, mrRef, mrShortId } from "../../src/ui/model";
+import { authorSuggestions, bucketLook, canEnable, ciLook, ciPanel, ciSummaryText, COLORS, createSettings, entriesOf, eventCount, eventRows, mrIcon, mrName, mrRef, mrShortId, ruleCount, ruleRows, tabTitle, type FilterView } from "../../src/ui/model";
 
 describe("naming merge requests of other projects", () => {
   const own = { number: 7, title: "t", url: "u", state: "open" as const };
@@ -111,5 +111,54 @@ describe("canEnable", () => {
   test("only an open merge request can have autofix switched on", () => {
     const e = (state: any) => ({ mr: { number: 1, title: "t", url: "u", state } }) as any;
     expect(canEnable(e("open"))).toBe(true); expect(canEnable(e("merged"))).toBe(false); expect(canEnable(e("closed"))).toBe(false);
+  });
+});
+
+describe("Auto-Fix settings: what the three surfaces show", () => {
+  const view = (o: Partial<FilterView> = {}): FilterView => ({ rules: [], resend: { onReopen: false, onEdit: false }, errors: [], events: ["ci-failed", "ci-passed", "comments", "conflicts", "approvals"], authors: [], muted: [], mutedTotal: 0, ...o });
+  const app = (id: string, type: "user" | "event" | "bots" | "text", value: string, by: "user" | "agent" = "user") => ({ id, type, value, source: "app", by });
+
+  test("an event switch is the reverse of the stored rule, and a config file locks it", () => {
+    const v = view({ rules: [app("a1", "event", "ci-passed"), { id: "p1", type: "event", value: "comments", source: "project" }] });
+    expect(eventRows(v).map((r) => [r.key, r.on, r.locked])).toEqual([["ci-failed", true, undefined], ["ci-passed", false, undefined], ["comments", false, "project config, read-only"], ["conflicts", true, undefined], ["approvals", true, undefined]]);
+    expect(eventCount(v)).toBe("3 of 5 on");
+  });
+  test("counts: people and texts from any source; event and bot rules are not counted", () => {
+    const v = view({ rules: [app("a1", "bots", ""), app("a2", "event", "comments"), app("a3", "user", "bo"), { id: "g1", type: "text", value: "/x/", source: "global" }] });
+    expect([tabTitle(v), ruleCount(v), tabTitle(view()), ruleCount(view())]).toEqual(["Muted 2", "2 rules", "Muted", ""]);
+    expect(ruleCount(view({ rules: [app("a1", "user", "bo")] }))).toBe("1 rule");
+  });
+  test("a rule's kind, who added it, and the newest thing it caught", () => {
+    const at = new Date(2027, 0, 2, 9, 5).getTime();
+    const muted = [{ at: at - 60_000, mr: "!6", type: "comments", author: "old", rule: "", ruleId: "a1" }, { at, mr: "!7", type: "comments", author: "bo", rule: "", ruleId: "a1" }, { at, mr: "!8", type: "ci-failed", rule: "", ruleId: "a2" }];
+    const rows = ruleRows(view({ rules: [app("a1", "user", "bo"), app("a2", "text", "/x/", "agent"), { id: "o1", type: "text", value: "cov", source: "options" }], muted }));
+    expect(rows.map((r) => [r.kind, r.name, r.short, r.detail])).toEqual([
+      ["Person", "@bo", "you", "Added by you · last caught @bo in !7, 01-02 09:05"],
+      ["Pattern", "/x/", "agent", "Added by the agent · last caught a failed pipeline in !8, 01-02 09:05"],
+      ["Text", "cov", "options", "From the plugin options · read-only"],
+    ]);
+    expect(rows[2]!.lock).toBe("Plugin options");
+  });
+  test("author suggestions leave out the muted ones and bots while all bots are ignored, at most 8", () => {
+    const authors = [{ username: "Bo", bot: false }, { username: "ci", bot: true }, ...Array.from({ length: 10 }, (_, i) => ({ username: `u${i}`, bot: false }))];
+    expect(authorSuggestions(view({ authors }))).toHaveLength(8);
+    expect(authorSuggestions(view({ authors, rules: [app("a1", "user", "bo"), app("a2", "bots", "")] }))).toEqual(["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7"]);
+  });
+  test("a leading @ is dropped, blank input does nothing, and undo against an older server adds the rule again", async () => {
+    let rules = [app("a1", "user", "bo", "agent")];
+    const sent: any[] = [];
+    const s = createSettings({
+      settings: async () => ({ defaultEnabled: false }), setSettings: async (i) => i, filters: async () => view({ rules }),
+      changeFilters: async (i: any) => { sent.push(i); if (i.remove) rules = []; if (i.add) rules = [app("a2", i.add.type, i.add.value)]; return view({ rules }); },
+    });
+    await s.refresh();
+    expect(await s.mute("user", "  @ ")).toBe(false);
+    await s.mute("user", " @ann ");
+    rules = [app("a1", "user", "bo", "agent")];
+    await s.refresh();
+    await s.unmute("a1");
+    expect(s.state().undo?.name).toBe("@bo");
+    await s.undo();
+    expect(sent).toEqual([{ add: { type: "user", value: "ann" } }, { remove: "a1" }, { restore: { id: "a1", type: "user", value: "bo", by: "agent" } }, { add: { type: "user", value: "bo" } }]);
   });
 });

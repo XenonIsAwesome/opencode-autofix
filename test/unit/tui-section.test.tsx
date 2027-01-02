@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
-import { filtersDialog, MrSection } from "../../src/tui";
+import { MrSection } from "../../src/tui";
+import { openSettings, SettingsCommands } from "../../src/tui-settings";
 import { RPC_EVENT } from "../../src/rpc";
 
 const sum = (o: any = {}) => ({ enabled: false, status: "off", ci: "running", ciLabel: "running", mr: { number: 75, title: "Fix the parser", url: "http://x/75", state: "open", additions: 12, deletions: 3 }, ...o });
@@ -66,10 +67,10 @@ describe("TUI MR section", () => {
     await t.mockMouse.click(f[y]!.indexOf("···"), y); await tick();
     expect(dialogs[0].title).toBe("MR !75");
   });
-  test("a merge request of another project shows its project, and the menu can remove it, add one, and set the default", async () => {
+  test("a merge request of another project shows its project, and the menu can remove it, add one, and open the settings", async () => {
     const foreign = { number: 7, ref: "x/other!7", project: "x/other", added: true, title: "Theirs", url: "http://x/7", state: "open" };
     const dialogs: any[] = []; const calls: any[] = []; const toasts: any[] = [];
-    const rpc = { settings: async () => ({ defaultEnabled: false }), setSettings: async (i: any) => { calls.push(["settings", i]); return i; }, removeMr: async (i: any) => { calls.push(["remove", i]); return sum(); }, addMr: async (i: any) => { calls.push(["add", i]); return sum(); } };
+    const rpc = { removeMr: async (i: any) => { calls.push(["remove", i]); return sum(); }, addMr: async (i: any) => { calls.push(["add", i]); return sum(); } };
     const { c } = ctx(sum({ mrs: [{ mr: sum().mr, ci: "running", ciLabel: "r" }, { mr: foreign, ci: "failed", ciLabel: "f" }] }), [], "remove", dialogs, { rpc, toasts, dialog: { prompt: async () => "x/other!9" } });
     const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 12 });
     await tick(); await t.renderOnce();
@@ -78,16 +79,18 @@ describe("TUI MR section", () => {
     const dots = f.map((l, i) => [l.indexOf("···"), i] as const).filter(([x]) => x >= 0);
     await t.mockMouse.click(dots[1]![0], dots[1]![1]); await tick(); // the menu of the second row
     expect(dialogs[0].title).toBe("MR other!7");
-    expect(dialogs[0].options.map((o: any) => o.value)).toEqual(["open", "copy", "toggle", "default", "remove", "add"]);
+    expect(dialogs[0].options.map((o: any) => o.value)).toEqual(["open", "copy", "toggle", "remove", "add", "settings"]);
     expect(calls).toEqual([["remove", { sessionID: "s", ref: "x/other!7" }]]);
     dialogs.length = 0; calls.length = 0;
-    const { c: c2 } = ctx(sum(), [], "default", dialogs, { rpc, toasts });
+    let shown = 0;
+    const { c: c2 } = ctx(sum(), [], "settings", dialogs, { rpc, toasts, dialog: { show: () => { shown++; } } });
     const t2 = await testRender(() => <MrSection ctx={c2} sessionID="s" />, { width: 60, height: 8 });
     await tick(); await t2.renderOnce();
     const f2 = t2.captureCharFrame().split("\n"); const y = f2.findIndex((l) => l.includes("···"));
     await t2.mockMouse.click(f2[y]!.indexOf("···"), y); await tick();
     expect(dialogs[0].options.map((o: any) => o.value)).not.toContain("remove"); // the branch's own MR cannot be removed
-    expect(calls).toEqual([["settings", { defaultEnabled: true }]]);
+    expect(dialogs[0].options.find((o: any) => o.value === "settings")).toMatchObject({ title: "Settings...", description: "for every branch" });
+    expect(shown).toBe(1);
     const { c: c3 } = ctx(sum(), [], "add", [], { rpc, toasts, dialog: { prompt: async () => "x/other!9" } });
     const t3 = await testRender(() => <MrSection ctx={c3} sessionID="s" />, { width: 60, height: 8 });
     await tick(); await t3.renderOnce(); calls.length = 0;
@@ -114,60 +117,59 @@ describe("TUI MR section", () => {
   });
 });
 
-describe("TUI filters dialog (F12, F14)", () => {
+describe("TUI Auto-Fix settings dialog", () => {
   const view = (o: any = {}) => ({ rules: [], resend: { onReopen: false, onEdit: false }, errors: [], events: ["ci-failed", "ci-passed", "comments", "conflicts", "approvals"], authors: [], muted: [], mutedTotal: 0, ...o });
-  const run = async (picks: (string | undefined)[], v: any, prompts: string[] = []) => {
-    const changes: any[] = []; const dialogs: any[] = []; const toasts: any[] = [];
-    const c = { ui: { toast: { show: (t: any) => toasts.push(t) }, dialog: { select: async (o: any) => { dialogs.push(o); return picks.shift(); }, prompt: async () => prompts.shift() } } };
-    await filtersDialog(c, { get: async () => v, change: async (i) => { changes.push(i); return v; } });
-    return { changes, dialogs, toasts };
-  };
-  test("lists every rule type, the switches, recent authors and what was muted; each choice changes app rules", async () => {
-    const v = view({ rules: [{ id: "a1", type: "event", value: "ci-passed", source: "app", by: "agent" }, { id: "a2", type: "user", value: "bo", source: "app", by: "user" }], authors: [{ username: "helper", bot: true }], muted: [{ at: 0, mr: "!7", type: "comments", author: "bo", rule: "user bo" }], mutedTotal: 1 });
-    const { changes, dialogs } = await run(["event:ci-failed", "event:ci-passed", "bots", "resend:onEdit", "author:helper", "add:user", "add:text", "muted", undefined, undefined], v, ["ann", "/x/"]);
-    const titles = dialogs[0].options.map((o: any) => o.title);
-    expect(titles).toContain("[ ] Mute: Failed pipelines");
-    expect(titles).toContain("[x] Mute: Passed pipelines");
-    expect(titles).toContain("[ ] Mute: all bots");
-    expect(titles).toContain("[ ] Send a reopened thread again");
-    expect(titles).toContain("Mute @helper");
-    expect(titles).toContain("Muted (2)...");
-    expect(dialogs[0].options.find((o: any) => o.title === "[x] Mute: Passed pipelines").description).toBe("added by the agent");
-    expect(changes).toEqual([{ add: { type: "event", value: "ci-failed" } }, { remove: "a1" }, { add: { type: "bots", value: "" } }, { resend: { onEdit: true } }, { add: { type: "user", value: "helper" } }, { add: { type: "user", value: "ann" } }, { add: { type: "text", value: "/x/" } }]);
-  });
-  test("a config-file rule is read-only", async () => {
-    const v = view({ rules: [{ id: "p:bots", type: "bots", value: "", source: "project" }, { id: "g:user:x", type: "user", value: "x", source: "global" }] });
-    const { changes, toasts } = await run(["bots", "muted", "rule:g:user:x", undefined, undefined], v);
-    expect(changes).toEqual([]);
-    expect(toasts).toHaveLength(2);
-  });
-  test("the Muted panel: ctrl+d unmutes the selected line without closing to the filters; choosing a line asks first", async () => {
-    const v = view({ rules: [{ id: "a1", type: "user", value: "bo", source: "app", by: "user" }, { id: "a2", type: "text", value: "cov", source: "app", by: "agent" }], muted: [{ at: 0, mr: "!7", type: "comments", author: "bo", rule: "user bo", ruleId: "a1" }], mutedTotal: 1 });
-    const changes: any[] = []; const panels: any[] = []; const asked: string[] = []; let step = 0;
-    const select = (o: any) => {
-      if (!o.title.startsWith("Muted (ctrl")) return Promise.resolve(step++ === 0 ? "muted" : undefined);
-      panels.push(o);
-      if (panels.length === 1) { o.actions[0].onTrigger("log:a1:0"); return new Promise(() => {}); } // the key: the dialog stays open
-      return Promise.resolve(panels.length === 2 ? "rule:a2" : undefined);
+  /** Opens the dialog with a stand-in for the host and returns its screen and keys. */
+  const open = async (rpc: Record<string, any>) => {
+    const toasts: string[] = []; const keys = new Map<string, () => void>(); let element: any;
+    const c = {
+      client: { rpc: () => rpc },
+      ui: { toast: { show: (t: any) => toasts.push(t.message) }, dialog: { show: (f: any) => { element = f; }, set: () => {}, clear: () => {} }, router: { current: () => ({ type: "home" }) } },
+      keymap: { layer: (f: any) => { for (const cmd of f().commands) keys.set(cmd.bind, cmd.run); } },
     };
-    const c = { ui: { toast: { show: () => {} }, dialog: { select, confirm: async (o: any) => { asked.push(o.title); return true; } } } };
-    await filtersDialog(c, { get: async () => v, change: async (i) => { changes.push(i); return v; } });
-    expect(panels[0].options.map((o: any) => o.value)).toEqual(["rule:a1", "log:a1:0", "rule:a2"]); // one list: each rule, then what it caught
-    expect(panels[0].options[1].title).toContain("↳ @bo · MR !7");
-    expect(panels[0].actions[0].bind).toBe("ctrl+d");
-    expect(changes).toEqual([{ remove: "a1" }, { remove: "a2" }]);
-    expect(asked).toEqual(["Unmute “cov”?"]);
+    openSettings(c);
+    const t = await testRender(() => element(), { width: 80, height: 30 });
+    await tick(); await t.renderOnce();
+    const press = async (k: string) => { keys.get(k)!(); await tick(); await t.renderOnce(); };
+    const goto = async (row: string) => { for (let i = 0; i < 20 && !frame().split("\n").some((l) => l.includes("▌") && l.includes(row)); i++) await press("down"); };
+    const frame = () => t.captureCharFrame();
+    return { frame, press, goto, toasts };
+  };
+  const settings = async () => ({ defaultEnabled: false });
+
+  test("rules of a config file are locked: a switch names where, a rule shows it and choosing it changes nothing", async () => {
+    const changes: any[] = [];
+    const rules = [{ id: "p:event:comments", type: "event", value: "comments", source: "project" }, { id: "g:user:x", type: "user", value: "x", source: "global" }];
+    const d = await open({ settings, filters: async () => view({ rules, errors: ["filters[2] is not a rule"] }), changeFilters: async (i: any) => { changes.push(i); return view(); } });
+    expect(d.frame()).toContain("project config, read-only");
+    await d.goto("Someone comments"); await d.press("return");
+    expect(d.toasts.at(-1)).toBe("Set in the project config file: change it there.");
+    await d.press("tab");
+    expect(d.frame()).toContain("filters[2] is not a rule");
+    await d.goto("@x"); await d.press("return"); await d.press("ctrl+d");
+    expect(d.toasts.at(-1)).toBe("Set in the global config file: change it there.");
+    expect(d.frame()).toContain("From the global config file · read-only");
+    expect(changes).toEqual([]);
   });
-  test("the menu offers Filters only when the server plugin has them", async () => {
-    for (const [rpc, offered] of [[{}, false], [{ filters: async () => view() }, true]] as const) {
-      const dialogs: any[] = [];
-      const { c } = ctx(sum(), [], undefined, dialogs, { rpc });
-      const t = await testRender(() => <MrSection ctx={c} sessionID="s" />, { width: 60, height: 6 });
-      await tick(); await t.renderOnce();
-      const f = t.captureCharFrame().split("\n");
-      const y = f.findIndex((l) => l.includes("···"));
-      await t.mockMouse.click(f[y]!.indexOf("···"), y); await tick();
-      expect(dialogs[0].options.some((o: any) => o.title === "Filters...")).toBe(offered);
-    }
+  test("a refused change shows the server's message and the row goes back to what is true", async () => {
+    const d = await open({ settings, filters: async () => view(), changeFilters: async () => { throw new Error("there are already 200 rules; remove some first"); } });
+    await d.goto("A pipeline fails"); await d.press("space");
+    expect(d.toasts.at(-1)).toContain("already 200 rules");
+    expect(d.frame()).toContain("[x] A pipeline fails");
+    await d.press("space");
+    expect(d.toasts).toHaveLength(2); // the same refusal is shown again
+  });
+  test("a server plugin without filters shows only the top switch; without settings the switch says why", async () => {
+    const d = await open({ settings });
+    expect(d.frame()).toContain("Turn on for new branches");
+    expect(d.frame()).not.toContain("Notifications");
+    const e = await open({ filters: async () => view() });
+    expect(e.frame()).toContain("Not available");
+  });
+  test("the command is in the palette and answers /autofix-settings", () => {
+    let layer: any;
+    SettingsCommands({ ctx: { keymap: { layer: (f: any) => { layer = f(); } } } });
+    expect(layer.mode).toBe("global"); // without a mode the host does not list it
+    expect(layer.commands[0]).toMatchObject({ title: "Auto-Fix settings", palette: true, slash: { name: "autofix-settings" } });
   });
 });
