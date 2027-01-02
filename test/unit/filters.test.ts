@@ -322,4 +322,12 @@ describe("bringing an unmuted rule back (the undo of the settings)", () => {
     back({})();
     expect(filters.list(undefined).map((r) => r.id)).toEqual([again.id]);
   });
+  test("a refused change is a declared RPC error, so its message reaches the UI", async () => {
+    const w = await startWorld();
+    try {
+      const app = await w.load(w.project("one"));
+      const call = { error: (type: string, message: string, data: object) => ({ type, message, data }) };
+      expect(await (app.rpc.changeFilters as any)({ add: { type: "text", value: "/(/" } }, call)).toMatchObject({ type: "refused", message: expect.stringContaining("invalid regular expression") });
+    } finally { await w.stop(); }
+  });
 });

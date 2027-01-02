@@ -20,6 +20,6 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddSettingsPage({
     id: "autofix", title: TEXT.title, description: TEXT.subtitle, icon: "branch",
     entries: [{ id: "autofix-default", title: TEXT.default.label, keywords: "autofix on by default merge request gitlab ci notifications" }, { id: "autofix-mute-bots", title: TEXT.bots.label, keywords: "filter mute user text comment pipeline bot" }],
-    render: (_view, props) => { changed.Version(); return settings(props?.target); },
+    render: (view, props) => { changed.Version(); return settings(view, props?.target); },
   });
 });

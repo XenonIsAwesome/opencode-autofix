@@ -41,10 +41,10 @@ if (BIN && !tmux) console.warn("NOT RUN: the terminal-UI settings scenarios need
     await write(`\x1b[<0;${at}M`); await write(`\x1b[<0;${at}m`);
   };
   /** What the server says, asked the way the UI asks it. */
-  const rpc = async (method: string): Promise<any> => {
+  const rpc = async (method: string, input: Record<string, unknown> = {}): Promise<any> => {
     const password = JSON.parse(readFileSync(join(home, ".config", "opencode", "service.json"), "utf8")).password;
     const r = await fetch(`http://127.0.0.1:${port}/api/rpc/opencode-autofix/${method}?location%5Bdirectory%5D=${encodeURIComponent(dir)}`, {
-      method: "POST", body: JSON.stringify({ input: {} }),
+      method: "POST", body: JSON.stringify({ input }),
       headers: { "content-type": "application/json", authorization: "Basic " + Buffer.from(`opencode:${password}`).toString("base64") },
     });
     const j = (await r.json()) as any;
@@ -126,6 +126,18 @@ if (BIN && !tmux) console.warn("NOT RUN: the terminal-UI settings scenarios need
     expect(await rules()).toEqual([]);
   }, 120_000);
 
+  test("a refused rule shows the server's message, also the second time", async () => {
+    for (const time of [1, 2]) {
+      await write("t");
+      await see("Mute a text");
+      await write("/(/");
+      await key("Enter");
+      await see(`refusal ${time}`, (x) => x.includes("invalid regular expression"));
+      await see("the message to go", (x) => !x.includes("invalid regular expression")); // so that the second one is a new message
+    }
+    expect(await rules()).toEqual([]);
+  }, 120_000);
+
   test("the command palette opens it too; the top switch sets the default", async () => {
     await key("Escape");
     await see("the dialog to close", (x) => !x.includes("Turn on for new branches"));
@@ -160,6 +172,15 @@ if (BIN && !tmux) console.warn("NOT RUN: the terminal-UI settings scenarios need
       expect(screen()).toContain("esc close");
       await goto("Turn on for new branches");
     }
+    // A pointer resting over the list: rows scroll under it, and the keys still go everywhere.
+    for (let i = 10; i < 22; i++) await rpc("changeFilters", { add: { type: "user", value: `person${i}` } });
+    await key("Tab");
+    await see("12 rules");
+    const y = screen().split("\n").findIndex((l) => l.includes("@person11")) + 1;
+    await write(`\x1b[<35;20;${y}M`);
+    await see("hover to select", () => cursor().includes("@person11"));
+    await goto("+ Mute a text...");
+    await goto("Turn on for new branches"); // down from the last row wraps to the top
     await key("Escape");
   }, 120_000);
 });

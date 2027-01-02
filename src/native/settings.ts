@@ -87,7 +87,9 @@ export function makeSettings(kit: Kit) {
     ];
   };
 
-  return (target?: string): UiNode => {
+  return (view: View, target?: string): UiNode => {
+    // The host has no "page opened" event. A memo lives as long as the drawn page, so it is built once for each opening.
+    const opened = view.Memo("autofix-opened", 0, () => { tab = "notifications"; revealed = undefined; settings.dismissUndo(); return null; });
     if (!shown) { shown = true; task.defer(() => void settings.refresh()); }
     // A search result is revealed once; the user can switch tabs afterwards.
     if (target !== revealed) { revealed = target; if (target === "autofix-mute-bots") tab = "muted"; else if (target === "autofix-default") tab = "notifications"; }
@@ -95,6 +97,7 @@ export function makeSettings(kit: Kit) {
     const v = s.view;
     const count = v ? peopleRules(v).length : 0;
     return ui.col({ gap: 8 }, [
+      opened,
       card([toggle("autofix-default", TEXT.default.label, !!s.defaultOn, (on) => void settings.setDefault(on), s.defaultError ?? TEXT.default.description, s.defaultOn === undefined)]),
       errorLine(s.error),
       ...(v ? [

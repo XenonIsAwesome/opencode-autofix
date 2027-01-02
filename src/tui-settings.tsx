@@ -210,12 +210,12 @@ export function SettingsDialog(props: { session: Session }) {
     return out;
   };
 
+  // Hover follows real movement only: rows that scroll under a still pointer get "over" events, which would take the selection back.
   const item = (row: Row, dim = false) => {
     const on = () => selected().id === row.id;
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions: a terminal box has no roles; the keys do the same
-      // biome-ignore lint/a11y/useKeyWithMouseEvents: a terminal box takes no focus; up and down move the selection
-      <box flexDirection="row" flexShrink={0} height={1} gap={2} backgroundColor={on() ? colors().selected : "transparent"} onMouseOver={() => selectRow(row)} onMouseUp={() => { selectRow(row); run(row); }}>
+      <box flexDirection="row" flexShrink={0} height={1} gap={2} backgroundColor={on() ? colors().selected : "transparent"} onMouseMove={() => selectRow(row)} onMouseUp={() => { selectRow(row); run(row); }}>
         <text flexShrink={0} fg={colors().selectedText} content={on() ? "▌" : " "} />
         <text flexGrow={1} flexShrink={1} wrapMode="none" fg={dim ? colors().muted : on() ? colors().selectedText : colors().text} content={row.title} />
         <text flexShrink={0} wrapMode="none" fg={on() ? colors().selectedText : colors().muted} content={row.right ? `${row.right} ` : ""} />

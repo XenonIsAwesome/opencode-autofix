@@ -156,6 +156,8 @@ describe("TUI Auto-Fix settings dialog", () => {
     await d.goto("A pipeline fails"); await d.press("space");
     expect(d.toasts.at(-1)).toContain("already 200 rules");
     expect(d.frame()).toContain("[x] A pipeline fails");
+    await d.press("space");
+    expect(d.toasts).toHaveLength(2); // the same refusal is shown again
   });
   test("a server plugin without filters shows only the top switch; without settings the switch says why", async () => {
     const d = await open({ settings });

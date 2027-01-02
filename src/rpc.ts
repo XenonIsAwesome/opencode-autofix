@@ -15,7 +15,7 @@ export const AutofixRpc = {
     /** The muting rules, resend switches, recent comment authors and recently muted events (what the filter panels show). */
     filters: { input: obj({ sessionID: { type: "string" } }), output: obj() },
     /** Add or remove a rule made in the app, bring a removed one back (`restore`, the undo of the settings), or set a resend switch. Config-file rules cannot be changed. */
-    changeFilters: { input: obj({ sessionID: { type: "string" }, add: { type: "object" }, remove: { type: "string" }, restore: { type: "object" }, resend: { type: "object" } }), output: obj() },
+    changeFilters: { input: obj({ sessionID: { type: "string" }, add: { type: "object" }, remove: { type: "string" }, restore: { type: "object" }, resend: { type: "object" } }), output: obj(), errors: { refused: obj() } },
     /** Add a merge request to a session's list: number, `group/project!number` or web address. The user may add any project of the host. */
     addMr: { input: obj({ sessionID: { type: "string" }, ref: { type: "string" } }, ["sessionID", "ref"]), output: obj() },
     /** Remove a merge request that was added to a session (by its `ref`). */

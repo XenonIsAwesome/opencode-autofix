@@ -96,10 +96,12 @@ Same design on the terminal and both desktop pages; wording and view logic are i
 **Server changes** (the only ones).
 - `changeFilters` takes `restore: {id, type, value, by}`: the undo of the settings brings a removed app rule back with its id (so its catch history stays) and its author (so the agent can still remove its own). It is reachable through the UI's RPC only, never an agent tool. A malformed rule, an id in use or never given out is refused; if the same rule exists again by then, nothing changes. A UI talking to an older server plugin adds the rule again instead (new id, added by the user).
 
+- `changeFilters` declares the RPC error `refused` and returns it for a change it will not make. A thrown error reaches a UI as "RPC call failed" on every opencode version, so the message (bad pattern, 200-rule limit) would be lost.
+
 **Terminal.** One custom dialog (`ui.dialog.show`) with its own keys, in the host's `modal` keymap mode. The palette entry and `/autofix-settings` are registered from the `app` slot, which is mounted with the sidebar hidden; the layer needs `mode: "global"`, or the host lists no command. Rule changes do not use `DialogSelectOptions.actions`, which 2.0.0 does not have. Colors are the host theme's; 2.6.7 renamed `text.default`/`text.subdued` to `base`/`muted`, and the dialog reads both. The dialog reads the state again every 5 seconds. When the terminal is too low the list scrolls; title, top switch, tabs, help and key hints stay.
 
 **Install and version notes.** opencode 2.0.0 does not load a package folder (neither the server plugin nor the terminal plugin), only a plugin file and a plain `tui` folder, as the offline install does (unchanged from before). The terminal end-to-end test installs that way on every version.
 
-**Desktop.** Both pages follow the search target (`autofix-default`, `autofix-mute-bots`) to the tab that holds the row, and read the state again every 5 seconds.
+**Desktop.** The 2.6.7 host has no "page opened" event; the page uses `view.Memo`, which is built once for each mounted page, to open on Notifications every time. Both pages follow the search target (`autofix-default`, `autofix-mute-bots`) to the tab that holds the row, and read the state again every 5 seconds.
 
 **Tests.** The terminal dialog is driven in tmux on every opencode version (`test/e2e/settings-tui.e2e.test.ts`: the ends on pull requests, all nightly). The native desktop page is tested as a node tree. The 2.4.x page (`src/gui-settings.tsx`) has no automated view test; its logic is the shared one. Both desktop apps (2.4.4 and 2.6.7, Linux, virtual display) were also driven by hand on 2027-01-02: both tabs, add, unmute, undo, a config-file rule, a 700px window, and on 2.6.7 a search result opening its tab.

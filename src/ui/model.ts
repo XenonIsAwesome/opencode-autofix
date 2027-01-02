@@ -315,6 +315,7 @@ export function createSettings(api: SettingsApi, changed: (s: SettingsState) => 
   /** One change of the filters. Refused: the server's message, and what is really there. */
   const change = async (input: Record<string, unknown>): Promise<FilterView | undefined> => {
     edits++;
+    set({ error: undefined }); // so that the same refusal is shown again
     try {
       const r = await api.changeFilters(input);
       set({ ...viewOf(r), error: undefined });
@@ -334,7 +335,7 @@ export function createSettings(api: SettingsApi, changed: (s: SettingsState) => 
       const before = state.defaultOn;
       if (before === undefined) return;
       edits++;
-      set({ defaultOn: on });
+      set({ defaultOn: on, error: undefined });
       try { const r = await api.setSettings({ defaultEnabled: on }); edits++; set({ defaultOn: typeof r?.defaultEnabled === "boolean" ? r.defaultEnabled : on, error: undefined }); }
       catch (e) { edits++; set({ defaultOn: before, error: errorMessage(e) }); await refresh(); }
     },

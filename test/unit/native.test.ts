@@ -43,8 +43,10 @@ async function load(over: Record<string, unknown> = {}) {
   const req = (id: string) => (id === "@opencode/ui" ? ui : { defineWindow: (f: any) => f });
   new Function("require", "module", "task", "setInterval", "clearInterval", code)(req, module, { defer: (f: () => void) => queueMicrotask(f) }, (f: any) => timers.push(f), () => {});
   module.exports(ctx);
-  const view = {}; const props = { sessionId: "s1", directory: "/x" };
-  return { calls, opened, editors, filters, pick: (id: string | null) => { picked = id; }, draw: () => panel.render(view, props) as Node, page: (target?: string) => settings.render(view, { target }) as Node };
+  /** The host's view of one mounted page: a memo is built again only when its version changes. */
+  const mount = () => { const memos = new Map<string, unknown>(); return { Memo: (key: string, version: unknown, build: () => unknown) => { const id = `${key}:${version}`; if (!memos.has(id)) memos.set(id, build()); return memos.get(id); } }; };
+  let view = mount(); const props = { sessionId: "s1", directory: "/x" };
+  return { calls, opened, editors, filters, pick: (id: string | null) => { picked = id; }, draw: () => panel.render(view, props) as Node, reopen: () => { view = mount(); }, page: (target?: string) => settings.render(view, { target }) as Node };
 }
 
 test("native panel: merge request, menu actions, comments, adding and the gear", async () => {
@@ -105,6 +107,9 @@ test("native settings, muted: empty state, adding, unmuting and undo", async () 
   expect(find(app.page(), "undo-bar")).toBeUndefined();
   find(app.page(), "author-helper").props.onPress(); await settle();
   expect(changes(app).at(-1)).toEqual({ add: { type: "user", value: "helper" } });
+  expect(tabs(app.page()).value).toBe("muted");
+  app.reopen();
+  expect(tabs(app.page()).value).toBe("notifications"); // Notifications is selected whenever the settings open
 });
 
 test("native settings: rules of a config file are locked, and a search result opens its tab", async () => {
