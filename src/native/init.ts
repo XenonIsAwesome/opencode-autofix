@@ -1,5 +1,6 @@
 // Desktop UI for opencode 2.6.7+ (the native app, plugin.toml). Older desktops use src/gui.tsx instead; see docs/DECISIONS.md.
 import { makeCall } from "./client";
+import { TEXT } from "../ui/model";
 import type { Kit } from "./kit";
 import { makePanel } from "./panel";
 import { makeSettings } from "./settings";
@@ -17,8 +18,8 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view, props) => { changed.Version(); return panel(view, props); },
   });
   ctx.AddSettingsPage({
-    id: "autofix", title: "Auto-Fix", icon: "branch",
-    entries: [{ id: "autofix-default", title: "Auto-Fix on by default", keywords: "autofix merge request gitlab ci notifications" }, { id: "autofix-mute-bots", title: "Mute all bots", keywords: "filter mute user text comment pipeline bot" }],
-    render: () => { changed.Version(); return settings(); },
+    id: "autofix", title: TEXT.title, description: TEXT.subtitle, icon: "branch",
+    entries: [{ id: "autofix-default", title: TEXT.default.label, keywords: "autofix on by default merge request gitlab ci notifications" }, { id: "autofix-mute-bots", title: TEXT.bots.label, keywords: "filter mute user text comment pipeline bot" }],
+    render: (_view, props) => { changed.Version(); return settings(props?.target); },
   });
 });

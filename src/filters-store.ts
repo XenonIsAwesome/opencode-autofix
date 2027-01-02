@@ -1,6 +1,6 @@
 // The muting rules in force: those made in the app (plugin state, global) together with those of the config files (spec SPEC-notifications 4.3).
 import type { Config } from "./config";
-import { compileRules, normalizeRule, ruleLabel, type FilterRule, type Rules } from "./core/filters";
+import { compileRules, normalizeRule, RULE_TYPES, ruleLabel, type FilterRule, type Rules } from "./core/filters";
 import type { Resend } from "./core/threads";
 import type { JsonStore } from "./state";
 
@@ -66,6 +66,26 @@ export function makeFilters(store: JsonStore, load: (dir: string | undefined) =>
       const fromFile = load(dir).filters.find((r) => r.id === id);
       if (fromFile) throw new Error(`rule ${id} (${ruleLabel(fromFile)}) comes from the ${fromFile.source === "options" ? "plugin options" : `${fromFile.source} config file`}: change it there`);
       throw new Error(`no filter rule ${id} (see /autofix filter)`);
+    },
+    /**
+     * Brings back an app rule that was removed, as it was: same id (so its catch history is kept) and same author. For the user only: no tool reaches it.
+     * A rule that is malformed, or whose id is in use, is refused. When the same type and value is a rule again by now, nothing changes.
+     */
+    restore(input: unknown) {
+      const { id, type, value, by } = (input ?? {}) as Partial<AppRule>;
+      const n = typeof id === "string" ? /^a([1-9]\d{0,14})$/.exec(id)?.[1] : undefined;
+      const norm = RULE_TYPES.includes(type as AppRule["type"]) ? normalizeRule(type!, value) : undefined;
+      if (!n || (by !== "user" && by !== "agent") || !norm || "error" in norm || norm.value !== value) throw new Error("not a rule that can be restored");
+      change((s) => {
+        if (s.rules.some((r) => r.id === id)) throw new Error(`rule id ${id} is in use`);
+        if (Number(n) >= s.next) throw new Error("not a rule that can be restored"); // an id that was never given out
+        if (s.rules.some((r) => r.type === norm.type && r.value === norm.value)) return false;
+        if (s.rules.length >= MAX_APP_RULES) throw new Error(`there are already ${MAX_APP_RULES} rules; remove some first`);
+        // back in its old place: app rules are kept in the order they were made
+        const later = s.rules.findIndex((r) => Number(r.id.slice(1)) > Number(n));
+        s.rules.splice(later < 0 ? s.rules.length : later, 0, { id: id!, ...norm, by });
+        return true;
+      });
     },
     /** For the user only: no tool reaches it. */
     setResend(key: keyof Resend, on: boolean) { change((s) => { s.resend[key] = on; }); },

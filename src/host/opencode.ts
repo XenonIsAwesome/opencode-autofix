@@ -278,6 +278,7 @@ export function createPlugin() {
               try {
                 if (input.add) filters.add(String(input.add.type), input.add.value, "user");
                 if (input.remove) filters.remove(String(input.remove), "user", id ? controller.dirOf(id) : home);
+                if (input.restore) filters.restore(input.restore); // the settings' Undo: reachable from the UI only, never from an agent tool
                 for (const k of ["onReopen", "onEdit"] as const) if (typeof input.resend?.[k] === "boolean") filters.setResend(k, input.resend[k]);
               } catch (e: any) { throw new Error(redact(String(e?.message ?? e))); }
               return filterView(id);

@@ -54,10 +54,13 @@ jobs:
       - run: scripts/release-build.sh
       - name: Install test with no outside network
         run: scripts/netns.sh env OPENCODE_BIN="$OPENCODE_BIN" bun test test/e2e/install --reporter=junit --reporter-outfile="test-results/e2e-install-opencode-${{ matrix.opencode }}.xml"
+      - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - name: Auto-Fix settings in the real terminal UI
+        run: bun test ./test/e2e/settings-tui.e2e.test.ts --reporter=junit --reporter-outfile="test-results/e2e-settings-tui-opencode-${{ matrix.opencode }}.xml"
       - name: Job summary
         if: always()
         run: |
-          scripts/job-summary.sh "e2e: opencode ${{ matrix.opencode }}" "${{ job.status }}" "surface=server (no desktop or terminal UI in this job)" "model=scripted mock" "gitlab=fake"
+          scripts/job-summary.sh "e2e: opencode ${{ matrix.opencode }}" "${{ job.status }}" "surfaces=server API, and the settings dialog in the terminal UI" "desktop=not run" "model=scripted mock" "gitlab=fake"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

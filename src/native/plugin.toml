@@ -12,11 +12,11 @@ capabilities = ["server-rpc"]
 [[settings_search]]
 id = "autofix-default"
 page = "autofix"
-title = "Auto-Fix on by default"
-keywords = "autofix merge request gitlab ci default automatic"
+title = "Turn on for new branches"
+keywords = "autofix on by default merge request gitlab ci automatic"
 
 [[settings_search]]
 id = "autofix-mute-bots"
 page = "autofix"
-title = "Mute all bots"
+title = "Ignore all bots"
 keywords = "autofix notification filter mute user text comment pipeline"

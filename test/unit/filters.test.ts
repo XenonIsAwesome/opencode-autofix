@@ -1,12 +1,15 @@
 // OCAF-8: what is muted never reaches the agent (spec SPEC-notifications 4). Runs the real adapter on a fake host.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../src/config";
 import { compileRules, normalizeRule, MAX_PATTERN, type FilterRule } from "../../src/core/filters";
 import { compilePattern } from "../../src/core/saferegex";
 import { GitLabProvider } from "../../src/gitlab/provider";
 import { Http } from "../../src/http";
+import { makeFilters } from "../../src/filters-store";
+import { JsonStore } from "../../src/state";
 import { startWorld, type World } from "../harness/plugin-host";
 
 const rule = (type: FilterRule["type"], value = "", id = "a1"): FilterRule => ({ id, type, value, source: "app" });
@@ -287,5 +290,36 @@ describe("one place for the desktop and the TUI", () => {
       expect(seen).toContain('"onEdit":true');
       expect(seen).toContain('"defaultEnabled":true');
     } finally { await w.stop(); }
+  });
+});
+
+describe("bringing an unmuted rule back (the undo of the settings)", () => {
+  test("the same rule returns with its id and author, so the agent can still remove its own", async () => {
+    const w = await startWorld();
+    try {
+      const app = await w.load(w.project("one"));
+      const rules = async () => ((await app.rpc.filters!({})) as any).rules;
+      await app.rpc.changeFilters!({ add: { type: "user", value: "sam" } });
+      await app.rpc.changeFilters!({ add: { type: "user", value: "kim" } });
+      const [rule, other] = await rules();
+      await app.rpc.changeFilters!({ remove: rule.id });
+      await app.rpc.changeFilters!({ restore: { id: rule.id, type: "user", value: "sam", by: "agent" } });
+      expect(await rules()).toEqual([{ id: rule.id, type: "user", value: "sam", by: "agent", source: "app" }, other]); // in its old place
+    } finally { await w.stop(); }
+  });
+  test("refused: an id in use or never given out, and a malformed rule; the same rule twice stays one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "restore-"));
+    const filters = makeFilters(new JsonStore(dir), () => ({ config: { resend: { onReopen: false, onEdit: false } } as any, errors: [], filters: [] }));
+    const { rule: made } = filters.add("text", "coverage", "agent");
+    const back = (o: Record<string, unknown>) => () => filters.restore({ id: made.id, type: "text", value: "coverage", by: "agent", ...o });
+    expect(back({})).toThrow("is in use");
+    filters.remove(made.id, "user");
+    for (const bad of [{ id: "a99" }, { id: "g:text:coverage" }, { id: 1 }, { type: "nope" }, { value: "/(/" }, { value: 5 }, { type: "user", value: "@Sam" }, { by: "bot" }]) expect(back(bad)).toThrow("not a rule that can be restored");
+    expect(filters.list(undefined)).toEqual([]);
+    back({})();
+    filters.remove(made.id, "agent"); // it is still the agent's own
+    const again = filters.add("text", "coverage", "user").rule;
+    back({})();
+    expect(filters.list(undefined).map((r) => r.id)).toEqual([again.id]);
   });
 });

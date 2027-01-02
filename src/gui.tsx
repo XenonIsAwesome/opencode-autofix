@@ -8,11 +8,12 @@ import * as host from "@opencode/plugin/gui";
 import * as reviewHost from "@opencode/plugin/gui/review";
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { AutofixRpc } from "./rpc";
-import { bucketLook, canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, EVENT_LABELS, hostComment, isFilterView, lineRange, metaParts, mrEnabled, mrIcon, mrRef, mutedLine, mutedRuleTitle, mutedGroups, onLines, recentAuthors, RESEND_LABELS, ruleSwitch, ruleText, sourceText, type FilterView } from "./ui/model";
+import { bucketLook, canEnable, ciLook, ciPanel, COLORS, emptyText, entriesOf, authorLabel, commentsButton, createCollapse, hostComment, lineRange, metaParts, mrEnabled, mrIcon, mrRef, onLines, TEXT } from "./ui/model";
 import type { ReviewThread } from "./ui/model";
 import type { Summary } from "./core/view";
+import { SETTINGS_CSS, SettingsView } from "./gui-settings";
 
-export const CSS = `
+export const CSS = `${SETTINGS_CSS}
 .af-panel{position:relative;min-height:100%;box-sizing:border-box}
 .af-card+.af-card{border-top:1px solid rgba(127,127,127,.25)}
 .af-card{display:grid;grid-template-columns:auto 1fr auto;column-gap:8px;padding:12px;font-size:13px;line-height:1.3;color:var(--text-strong,inherit);position:relative}
@@ -36,21 +37,7 @@ export const CSS = `
 .af-pop-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .af-pop-count{color:var(--text-weak,#8b949e);font-variant-numeric:tabular-nums}
 .af-pop-foot{padding:8px 8px 4px;color:var(--text-weak,#8b949e);font-size:12px}
-.af-filters{display:flex;flex-direction:column;gap:2px;font-size:13px}
-.af-sub{color:var(--text-weak,#8b949e);font-size:12px;padding:4px 0}
-.af-filters .af-back{align-self:flex-start;margin:8px 0}
-.af-head{font-weight:600;padding:12px 0 4px}
-.af-err{color:${COLORS.red};font-size:12px;padding:2px 0}
-.af-mute{display:flex;gap:6px}
 .af-input{font:inherit;color:inherit;background:transparent;border:1px solid rgba(127,127,127,.5);border-radius:6px;padding:4px 8px;min-width:180px}
-.af-btn{all:unset;cursor:pointer;border:1px solid rgba(127,127,127,.5);border-radius:6px;padding:3px 10px;font-size:12px}
-.af-btn:hover{background:rgba(127,127,127,.18)}
-.af-rule{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid rgba(127,127,127,.18)}
-.af-rule-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.af-caught{padding:0 0 5px 16px;font-size:12px;color:var(--text-weak,#8b949e)}
-.af-rule-src{color:var(--text-weak,#8b949e);font-size:12px;white-space:nowrap}
-.af-tag{border:1px solid rgba(127,127,127,.5);border-radius:999px;padding:0 7px;font-size:11px;color:var(--text-weak,#8b949e)}
-.af-muted{max-height:220px;overflow:auto}
 .af-ci{width:10px;height:10px;border-radius:50%;box-sizing:border-box}
 .af-ci.hollow{border:2px solid ${COLORS.gray}}
 .af-glyph{display:grid;place-items:center;width:14px;height:14px}
@@ -466,130 +453,6 @@ export function MrCard(props: { ctx: any; sessionID: string | undefined; directo
   );
 }
 
-/** The Muted view of the Auto-Fix settings: one list of the rules in force, each with a button to unmute and what it recently muted under it. */
-export function MutedRows(props: { ctx: any; back: () => void }) {
-  const [view, setView] = createSignal<FilterView | undefined>();
-  const [err, setErr] = createSignal<string | undefined>();
-  const fail = (e: any) => setErr(String(e?.message ?? e?.type ?? e));
-  const load = (r: Promise<unknown>) => void r.then((v: unknown) => { if (isFilterView(v)) setView(v); setErr(undefined); }).catch(fail);
-  load(props.ctx.client.rpc(AutofixRpc).filters({}));
-  const unmute = (id: string) => load(props.ctx.client.rpc(AutofixRpc).changeFilters({ remove: id }));
-  return (
-    <div class="af-filters" data-testid="autofix-muted-view">
-      <button type="button" class="af-btn af-back" data-testid="autofix-muted-back" on:click={() => props.back()}>← Back to Auto-Fix</button>
-      <Show when={err()}><div class="af-err">{err()}</div></Show>
-      <Show when={view()}>
-        {(v) => (
-          <>
-            <Show when={!v().rules.length}><div class="af-sub">Nothing is muted.</div></Show>
-            <For each={mutedGroups(v())}>{(g) => (
-              <>
-                <div class="af-rule" data-testid="autofix-rule">
-                  <span class="af-rule-text">{mutedRuleTitle(g.rule)}</span><span class="af-rule-src">{sourceText(g.rule)}</span>
-                  <Show when={g.rule.source === "app"}><button type="button" class="af-btn" data-testid="autofix-unmute" on:click={() => unmute(g.rule.id)}>Unmute</button></Show>
-                </div>
-                <For each={g.events}>{(m) => <div class="af-caught" data-testid="autofix-muted">↳ {mutedLine(m)}</div>}</For>
-              </>
-            )}</For>
-          </>
-        )}
-      </Show>
-    </div>
-  );
-}
-
-/** The Auto-Fix section of the desktop's Settings. A host without the page frame gets the rows in a plain section. */
-export function SettingsView(props: { ctx: any }) {
-  const { ctx } = props;
-  const [muted, setMuted] = createSignal(false);
-  const rows = () => (
-    <Show when={!muted()} fallback={<ctx.ui.SettingsSection title="Muted"><MutedRows ctx={ctx} back={() => setMuted(false)} /></ctx.ui.SettingsSection>}>
-      <ctx.ui.SettingsSection title="Merge requests"><DefaultRow ctx={ctx} /></ctx.ui.SettingsSection>
-      <ctx.ui.SettingsSection title="Notification filters"><FilterRows ctx={ctx} openMuted={() => setMuted(true)} /></ctx.ui.SettingsSection>
-    </Show>
-  );
-  return <Show when={ctx.ui.SettingsLayout} fallback={rows()}><ctx.ui.SettingsLayout title="Auto-Fix">{rows()}</ctx.ui.SettingsLayout></Show>;
-}
-
-/** The "Auto-Fix on by default" row of the desktop settings. The setting lives in the plugin's state, so it applies to every project. */
-export function DefaultRow(props: { ctx: any }) {
-  const { ctx } = props;
-  const [on, setOn] = createSignal<boolean | undefined>();
-  const [err, setErr] = createSignal<string | undefined>();
-  const rpc = () => ctx.client.rpc(AutofixRpc);
-  void rpc().settings({}).then((r: any) => setOn(!!r.defaultEnabled)).catch((e: any) => setErr(String(e?.message ?? e?.type ?? e)));
-  const flip = async (v: boolean) => { setOn(v); try { const r = await rpc().setSettings({ defaultEnabled: v }); setOn(!!r.defaultEnabled); setErr(undefined); } catch (e: any) { setOn(!v); setErr(String(e?.message ?? e?.type ?? e)); } };
-  return (
-    <ctx.ui.SettingsRow id="autofix-default" title="Auto-Fix on by default" description={err() ? `Not available: ${err()}` : "Start Auto-Fix by itself on every branch you have not chosen for yet. A branch where you turned it off stays off."}>
-      <ctx.ui.Switch label="Auto-Fix on by default" hideLabel checked={!!on()} disabled={on() === undefined} onChange={(v: boolean) => void flip(v)} />
-    </ctx.ui.SettingsRow>
-  );
-}
-
-/**
- * The filters on the settings page. Nothing is shown when the server plugin has no filters (another version), so the panel never breaks.
- */
-export function FilterRows(props: { ctx: any; openMuted?: () => void }) {
-  const [view, setView] = createSignal<FilterView | undefined>();
-  const [err, setErr] = createSignal<string | undefined>();
-  const rpc = () => props.ctx.client.rpc(AutofixRpc);
-  const take = (r: unknown) => { if (isFilterView(r)) setView(r); };
-  const refresh = async () => { try { take(await rpc().filters({})); } catch { /* older server plugin: no filters */ } };
-  void refresh();
-  const timer = setInterval(() => void refresh(), 10_000); // rules and muted events also change from commands and the agent
-  onCleanup(() => clearInterval(timer));
-  const change = async (input: Record<string, unknown>) => {
-    try { take(await rpc().changeFilters(input)); setErr(undefined); } catch (e: any) { setErr(String(e?.message ?? e?.type ?? e)); await refresh(); }
-  };
-  const Toggle = (p: { id: string; title: string; description?: string; on: boolean; disabled?: boolean; flip: (v: boolean) => void }) => (
-    <props.ctx.ui.SettingsRow id={p.id} title={p.title} description={p.description ?? ""}>
-      <props.ctx.ui.Switch label={p.title} hideLabel checked={p.on} disabled={p.disabled} onChange={p.flip} />
-    </props.ctx.ui.SettingsRow>
-  );
-  const Mute = (p: { type: "user" | "text"; title: string; description: string; placeholder: string }) => {
-    let input!: HTMLInputElement;
-    const add = () => { const value = input.value.trim(); if (value) { input.value = ""; void change({ add: { type: p.type, value } }); } };
-    return (
-      <props.ctx.ui.SettingsRow id={`autofix-mute-${p.type}`} title={p.title} description={p.description}>
-        <form class="af-mute" on:submit={(e: Event) => { e.preventDefault(); add(); }}>
-          <input ref={input} class="af-input" type="text" aria-label={p.title} placeholder={p.placeholder} on:keydown={(e: KeyboardEvent) => e.stopPropagation()} />
-          <button type="submit" class="af-btn">Mute</button>
-        </form>
-      </props.ctx.ui.SettingsRow>
-    );
-  };
-  return (
-    <Show when={view()}>
-      {(v) => (
-        <div class="af-filters" data-testid="autofix-filters">
-          <div class="af-sub">Muted events never reach the agent. The sidebar and comment counts still show them.</div>
-          <Show when={err()}><div class="af-err">{err()}</div></Show>
-          <For each={v().errors}>{(e) => <div class="af-err">{e}</div>}</For>
-          <For each={v().events}>{(e) => { const s = () => ruleSwitch(v(), "event", e); return <Toggle id={`autofix-event-${e}`} title={`Mute ${(EVENT_LABELS[e] ?? e).toLowerCase()}`} description={s().locked ?? (s().agent ? "added by the agent" : undefined)} on={s().on} disabled={!!s().locked} flip={(on) => void change(on ? { add: { type: "event", value: e } } : { remove: s().id })} />; }}</For>
-          <Toggle id="autofix-bots" title="Mute all bots" description={ruleSwitch(v(), "bots").locked ?? (ruleSwitch(v(), "bots").agent ? "added by the agent" : "Threads started by access tokens and service accounts")} on={ruleSwitch(v(), "bots").on} disabled={!!ruleSwitch(v(), "bots").locked} flip={(on) => void change(on ? { add: { type: "bots" } } : { remove: ruleSwitch(v(), "bots").id })} />
-          <For each={["onReopen", "onEdit"] as const}>{(k) => <Toggle id={`autofix-resend-${k}`} title={RESEND_LABELS[k]} on={v().resend[k]} flip={(on) => void change({ resend: { [k]: on } })} />}</For>
-          <Mute type="user" title="Mute a user" description="Threads they start never reach the agent" placeholder="user name" />
-          <Mute type="text" title="Mute a text" description="In a thread's first comment. /pattern/ is a regular expression" placeholder="phrase or /pattern/" />
-          <Show when={props.openMuted}>
-            <props.ctx.ui.SettingsRow id="autofix-muted-open" title="Muted" description="What is muted, what it caught, and unmute buttons">
-              <button type="button" class="af-btn" data-testid="autofix-muted-open" on:click={() => props.openMuted!()}>View muted ({v().rules.length})</button>
-            </props.ctx.ui.SettingsRow>
-          </Show>
-          <Show when={recentAuthors(v()).length}>
-            <div class="af-head">Recent comment authors</div>
-            <For each={recentAuthors(v())}>{(a) => (
-              <div class="af-rule" data-testid="autofix-author">
-                <span class="af-rule-text">@{a.username}</span><span class="af-tag">{a.kind}</span>
-                <Show when={!a.muted} fallback={<span class="af-rule-src">muted</span>}><button type="button" class="af-btn" on:click={() => void change({ add: { type: "user", value: a.username } })}>Mute</button></Show>
-              </div>
-            )}</For>
-          </Show>
-        </div>
-      )}
-    </Show>
-  );
-}
-
 export default Plugin.define({
   setup(ctx: any) {
     ctx.add(Style, CSS + REVIEW_CSS);
@@ -604,10 +467,10 @@ export default Plugin.define({
           id: "autofix", title: "Auto-Fix",
           entries: [
             { id: "autofix", title: "Auto-Fix", keywords: "autofix merge request gitlab ci notifications" },
-            { id: "autofix-default", title: "Auto-Fix on by default", description: "Start Auto-Fix by itself on branches you have not chosen for", keywords: "default automatic" },
-            { id: "autofix-mute-bots", title: "Mute all bots", description: "Notification filters", keywords: "filter mute user text comment pipeline bot" },
+            { id: "autofix-default", title: TEXT.default.label, description: TEXT.default.description, keywords: "autofix on by default automatic" },
+            { id: "autofix-mute-bots", title: TEXT.bots.label, description: TEXT.bots.description, keywords: "filter mute user text comment pipeline bot" },
           ],
-          render: () => <SettingsView ctx={ctx} />,
+          render: (input: { target?: string }) => <SettingsView ctx={ctx} input={input} />,
         });
         if (ctx.layout?.settings) openSettings = () => ctx.layout.settings("autofix");
       }
@@ -620,3 +483,4 @@ export default Plugin.define({
     });
   },
 });
+export { SettingsView } from "./gui-settings";
