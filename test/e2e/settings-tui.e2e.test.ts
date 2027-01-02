@@ -190,7 +190,11 @@ if (BIN && !tmux) console.warn("NOT RUN: the terminal-UI settings scenarios need
     await write(`\x1b[<35;20;${y}M`);
     await see("hover to select", () => cursor().includes("@person11"));
     await goto("+ Mute a text...");
-    await goto("Turn on for new branches"); // down from the last row wraps to the top
+    // a long config error is shown in full, on as many lines as it needs
+    mkdirSync(join(dir, ".opencode"), { recursive: true });
+    writeFileSync(join(dir, ".opencode", "opencode-autofix.json"), JSON.stringify({ filters: { events: ["no-such-event"] } }));
+    await goto("Turn on for new branches"); // down from the last row wraps to the top, where the errors are
+    await see("the whole error", (t) => ["unknown event type", "no-such-event", "approvals)"].every((w) => t.includes(w)));
     await key("Escape");
   }, 120_000);
 });

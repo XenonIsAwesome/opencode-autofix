@@ -37,6 +37,19 @@ interface Cursor { id?: string; index: number }
 /** What stays while a prompt or a confirmation replaces the dialog. */
 interface Session { ctx: any; sessionID?: string; tab: SettingsTab; cursor: Cursor; top: number; loaded: boolean; settings: Settings; changed: (s: SettingsState) => void }
 
+/** Splits a message into lines of at most `width` columns, so that each is one row of the list and none is cut off. */
+function wrap(text: string, width: number): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest.length > width) {
+    const space = rest.lastIndexOf(" ", width);
+    const cut = space > width / 2 ? space : width;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).trimStart();
+  }
+  return [...out, rest];
+}
+
 const toast = (ctx: any, message: string, variant = "warning") => ctx.ui.toast.show({ title: "autofix", message: message.slice(0, 200), variant, duration: 6000 });
 
 function route(ctx: any): string | undefined {
@@ -95,13 +108,13 @@ function notificationLines(session: Session, s: SettingsState): Line[] {
   ];
 }
 
-function mutedLines(session: Session, s: SettingsState): Line[] {
+function mutedLines(session: Session, s: SettingsState, width: number): Line[] {
   const view = s.view!;
   const set = session.settings;
   const bots = ruleSwitch(view, "bots");
   const rules = ruleRows(view);
   return [
-    ...view.errors.map((e): Line => ({ type: "fixed", title: `! ${e}`, warning: true })),
+    ...view.errors.flatMap((e) => wrap(e, width - 2).map((part, i): Line => ({ type: "fixed", title: `${i ? " " : "!"} ${part}`, warning: true }))),
     { type: "row", row: {
       id: "bots", title: `${box(bots.on)} ${TEXT.bots.label}`, right: bots.locked, help: TEXT.bots.description, verb: bots.locked ? "details" : "toggle",
       act: () => (bots.locked ? toast(session.ctx, changeThereText(bots.source!), "info") : set.setBots(!bots.on)),
@@ -158,7 +171,7 @@ export function SettingsDialog(props: { session: Session }) {
     id: "default", title: `${box(!!s.defaultOn)} ${TEXT.default.label}`, help: s.defaultError ?? TEXT.default.description, verb: "toggle",
     act: () => (s.defaultOn === undefined ? undefined : session.settings.setDefault(!s.defaultOn)),
   });
-  const linesOf = (which: SettingsTab, s: SettingsState): Line[] => (!s.view ? [] : which === "muted" ? mutedLines(session, s) : notificationLines(session, s));
+  const linesOf = (which: SettingsTab, s: SettingsState): Line[] => (!s.view ? [] : which === "muted" ? mutedLines(session, s, Math.min(screen().width, 80) - 8) : notificationLines(session, s));
   const top = createMemo(() => topRow(state()));
   const lines = createMemo(() => linesOf(tab(), state()));
   const rows = createMemo(() => [top(), ...lines().flatMap((l) => (l.type === "row" ? [l.row] : []))]);
@@ -201,7 +214,8 @@ export function SettingsDialog(props: { session: Session }) {
     const all = lines(); const n = height(); const id = selected().id;
     const line = all.findIndex((l) => l.type === "row" && l.row.id === id);
     let start = session.top;
-    if (at() <= 1) start = 0;
+    // the first rows show the top of the list, unless long config errors would push the selected row out of sight
+    if (at() <= 1 && line < n) start = 0;
     else if (line >= 0) {
       const head = all[line - 1]?.type === "head" ? line - 1 : line;
       if (head < start) start = head; else if (line >= start + n) start = line - n + 1;
